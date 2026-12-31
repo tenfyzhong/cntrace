@@ -168,9 +168,10 @@ assert_trace v4-udp "$target_v4" -4 -U -p "$udp_port" --dns "$resolver_v4" host.
 assert_trace v6-icmp "$target_v6" -6 --dns "$resolver_v6" host.test
 assert_trace v6-tcp "$target_v6" -6 -T -p "$tcp_port" --dns "$resolver_v6" host.test
 assert_trace v6-udp "$target_v6" -6 -U -p "$udp_port" --dns "$resolver_v6" host.test
-assert_rejected tunnel "$tunnel" -4 -i "$tunnel" --dns "$resolver_v4" host.test
+assert_rejected tunnel-selection "$tunnel" -4 -i "$tunnel" --dns "$resolver_v4" host.test
 assert_rejected fake 'synthetic|198[.]18[.]0[.]42' -4 --dns "$resolver_v4" fake.test
-assert_rejected blocked-v6 'no scoped route' -6 "$blocked_v6"
+assert_rejected blocked-v6 'no direct network interface' -6 "$blocked_v6"
+assert_rejected blocked-explicit-v6 'no scoped route' -6 -i "$egress" "$blocked_v6"
 
 # The controls prove both captures work and let tcpdump drain before checking
 # for leaked packets. The default route must send the unbound control to the dummy.
@@ -235,3 +236,25 @@ done
 reject_packets direct "dst host $fake_v4 or dst host $blocked_v6"
 reject_packets tunnel "dst host $target_v4 or dst host $target_v6 or dst host $resolver_v4 or dst host $resolver_v6 or dst host $fake_v4 or dst host $blocked_v6"
 printf '%s\n' 'IPv4 and IPv6 DNS, ICMP, TCP, and UDP used the direct interface.'
+
+# A second NIC has no Internet default, but owns the routes to these peers.
+ip -n "$probe_namespace" link add lan0 type veth peer name lan1 netns "$peer_namespace"
+ip -n "$probe_namespace" link set lan0 up
+ip -n "$peer_namespace" link set lan1 up
+ip -n "$probe_namespace" addr add 10.216.0.1/24 dev lan0
+ip -n "$peer_namespace" addr add 10.216.0.2/24 dev lan1
+ip -n "$probe_namespace" -6 addr add fd42:cccc:eeee:3::1/64 dev lan0 nodad
+ip -n "$peer_namespace" -6 addr add fd42:cccc:eeee:3::2/64 dev lan1 nodad
+for peer in 10.216.0.2 fd42:cccc:eeee:3::2; do
+    for mode in doctor trace; do
+        args=()
+        if [[ "$mode" == doctor ]]; then args=(--doctor); fi
+        trace --json "${args[@]}" "$peer" | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+assert report["interface"] == "lan0", report
+if "quality" in report:
+    assert report["quality"]["reached"] == 1, report'
+    done
+done
+printf '%s\n' 'Literal targets used the more specific connected route on the second NIC.'

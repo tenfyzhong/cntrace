@@ -54,11 +54,21 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args, lang: Lang) -> Result<bool> {
+    let literal = args
+        .target
+        .as_deref()
+        .and_then(|host| host.parse::<IpAddr>().ok());
+    if let Some(ip) = literal {
+        ensure!(
+            !(args.ipv4 && ip.is_ipv6() || args.ipv6 && ip.is_ipv4()),
+            "route_error"
+        );
+    }
     if args.doctor {
-        return diagnose(args, lang);
+        return diagnose(args, lang, literal);
     }
     let host = args.target.as_deref().context("route_error")?;
-    let (link, destination, dns) = resolve_target(args, host)?;
+    let (link, destination, dns) = resolve_target(args, host, literal)?;
     link.verify(destination).context("route_error")?;
     ensure!(
         probe::permission().context("permission_error")?,
@@ -98,18 +108,14 @@ fn run(args: &Args, lang: Lang) -> Result<bool> {
     Ok(report.quality.valid_rounds > 0)
 }
 
-fn resolve_target(args: &Args, host: &str) -> Result<(Direct, IpAddr, Option<IpAddr>)> {
+fn resolve_target(
+    args: &Args,
+    host: &str,
+    literal: Option<IpAddr>,
+) -> Result<(Direct, IpAddr, Option<IpAddr>)> {
     let device = args.interface.as_deref();
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        ensure!(
-            !(args.ipv4 && ip.is_ipv6() || args.ipv6 && ip.is_ipv4()),
-            "route_error"
-        );
-        return Ok((
-            Direct::select(device, ip.is_ipv6()).context("route_error")?,
-            ip,
-            None,
-        ));
+    if let Some(ip) = literal {
+        return Ok((Direct::toward(device, ip).context("route_error")?, ip, None));
     }
     let resolve = |ipv6| {
         let link = Direct::select(device, ipv6).context("route_error")?;
@@ -123,19 +129,16 @@ fn resolve_target(args: &Args, host: &str) -> Result<(Direct, IpAddr, Option<IpA
     resolve(false).or_else(|first| resolve(true).map_err(|_| first))
 }
 
-fn diagnose(args: &Args, lang: Lang) -> Result<bool> {
+fn diagnose(args: &Args, lang: Lang, literal: Option<IpAddr>) -> Result<bool> {
     let permission = probe::permission().context("permission_error")?;
-    let literal = args
-        .target
-        .as_deref()
-        .and_then(|host| host.parse::<IpAddr>().ok());
-    let ipv6 = args.ipv6 || literal.is_some_and(|ip| ip.is_ipv6());
-    let route = Direct::select(args.interface.as_deref(), ipv6).and_then(|link| {
-        if let Some(ip) = literal {
+    let device = args.interface.as_deref();
+    let route = match literal {
+        Some(ip) => Direct::toward(device, ip).and_then(|link| {
             link.verify(ip)?;
-        }
-        Ok(link)
-    });
+            Ok(link)
+        }),
+        None => Direct::select(device, args.ipv6),
+    };
     let link = route.as_ref().ok();
     let dns = args
         .dns

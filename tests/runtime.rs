@@ -36,13 +36,18 @@ fn doctor_needs_no_target_or_network_probes() {
 
 #[test]
 fn family_mismatch_fails_without_name_resolution() {
-    let output = Command::new(env!("CARGO_BIN_EXE_cntrace"))
-        .args(["--json", "-6", "192.0.2.1"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["error"], "route_error");
+    for (family, target) in [("-6", "192.0.2.1"), ("-4", "2001:db8::1")] {
+        for doctor in [false, true] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_cntrace"));
+            if doctor {
+                command.arg("--doctor");
+            }
+            let output = command.args(["--json", family, target]).output().unwrap();
+            assert!(!output.status.success());
+            let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(error["error"], "route_error");
+        }
+    }
 }
 
 #[test]

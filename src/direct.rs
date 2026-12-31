@@ -39,8 +39,12 @@ struct Route {
 
 impl Direct {
     pub fn select(interface: Option<&str>, ipv6: bool) -> Result<Self> {
+        Self::toward(interface, lookup_destination(ipv6))
+    }
+
+    pub fn toward(interface: Option<&str>, destination: IpAddr) -> Result<Self> {
         let interfaces = netdev::get_interfaces();
-        let destination = lookup_destination(ipv6);
+        let ipv6 = destination.is_ipv6();
         let mut candidates = Vec::new();
         for device in &interfaces {
             if interface.is_some_and(|name| !interface_matches(device, name)) {
