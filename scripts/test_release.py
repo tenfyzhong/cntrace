@@ -4,10 +4,19 @@ import json
 from pathlib import Path
 import tarfile
 import tempfile
+import textwrap
 import unittest
 import zipfile
 
 import package
+
+
+RELEASE_DOCUMENTS = ("README.md", "README.zh-CN.md", "LICENSE", "THIRD_PARTY.md")
+SHELL_FILES = {
+    "completions/cntrace.bash": ("bash_completion", "cntrace"),
+    "completions/_cntrace": ("zsh_completion", "_cntrace"),
+    "completions/cntrace.fish": ("fish_completion", "cntrace.fish"),
+}
 
 
 class ReleasePackageTest(unittest.TestCase):
@@ -17,8 +26,11 @@ class ReleasePackageTest(unittest.TestCase):
         self.root = Path(temporary.name)
         self.output = self.root / "dist"
         self.output.mkdir()
-        for name in package.DOCUMENTS:
+        for name in RELEASE_DOCUMENTS:
             (self.root / name).write_text(f"Contents of {name}\n", encoding="utf-8")
+        (self.root / "completions").mkdir()
+        for name in SHELL_FILES:
+            (self.root / name).write_text(f"# {name}\n  echo '${{value}}'\n", encoding="utf-8")
         self.binary = self.root / "compiled-binary"
         self.binary.write_bytes(b"fake compiled binary")
 
@@ -35,7 +47,9 @@ class ReleasePackageTest(unittest.TestCase):
         self.assertEqual(result.read_bytes(), before)
         self.assertTrue(gzip.decompress(before))
         with tarfile.open(result, "r:gz") as archive:
-            self.assertEqual(archive.getnames(), ["cntrace", *package.DOCUMENTS])
+            self.assertEqual(archive.getnames(), ["cntrace", *RELEASE_DOCUMENTS, *SHELL_FILES])
+            for name in SHELL_FILES:
+                self.assertEqual(archive.extractfile(name).read(), (self.root / name).read_bytes())
             self.assertEqual(archive.getmember("cntrace").mode, 0o755)
             self.assertEqual(archive.extractfile("cntrace").read(), self.binary.read_bytes())
 
@@ -45,8 +59,24 @@ class ReleasePackageTest(unittest.TestCase):
         )
         self.assertEqual(result.name, "cntrace-0.1.0-windows-arm64.zip")
         with zipfile.ZipFile(result) as archive:
-            self.assertEqual(archive.namelist(), ["cntrace.exe", *package.DOCUMENTS])
+            self.assertEqual(archive.namelist(), ["cntrace.exe", *RELEASE_DOCUMENTS, *SHELL_FILES])
+            for name in SHELL_FILES:
+                self.assertEqual(archive.read(name), (self.root / name).read_bytes())
             self.assertEqual(archive.read("cntrace.exe"), self.binary.read_bytes())
+
+    def test_all_release_archives_include_both_unmodified_readmes(self):
+        readme_names = ("README.md", "README.zh-CN.md")
+        expected = {name: (self.root / name).read_bytes() for name in readme_names}
+        for target in package.TARGETS:
+            with self.subTest(target=target):
+                result = package.create_archive("0.1.0", target, self.binary, self.output, self.root)
+                if result.suffix == ".zip":
+                    with zipfile.ZipFile(result) as archive:
+                        actual = {name: archive.read(name) for name in readme_names}
+                else:
+                    with tarfile.open(result, "r:gz") as archive:
+                        actual = {name: archive.extractfile(name).read() for name in readme_names}
+                self.assertEqual(actual, expected)
 
     def test_version_must_equal_cargo_manifest(self):
         manifest = self.root / "Cargo.toml"
@@ -61,10 +91,16 @@ class ReleasePackageTest(unittest.TestCase):
             package.archive_name("0.1.0", "wasm32-unknown-unknown")
 
     def test_missing_readme_fails_before_archive_is_written(self):
-        (self.root / "README.md").unlink()
-        with self.assertRaises(FileNotFoundError):
-            package.create_archive("0.1.0", "x86_64-apple-darwin", self.binary, self.output, self.root)
-        self.assertEqual(list(self.output.iterdir()), [])
+        for name in ("README.md", "README.zh-CN.md"):
+            with self.subTest(name=name):
+                path = self.root / name
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaises(FileNotFoundError) as error:
+                    package.create_archive("0.1.0", "x86_64-apple-darwin", self.binary, self.output, self.root)
+                path.write_bytes(original)
+                self.assertEqual(error.exception.args, (path,))
+                self.assertEqual(list(self.output.iterdir()), [])
 
     def test_formula_rejects_non_hex_hash(self):
         result = package.render_formula("0.1.0", "a" * 64)
@@ -76,10 +112,24 @@ class ReleasePackageTest(unittest.TestCase):
             with self.subTest(checksum=checksum), self.assertRaises(ValueError):
                 package.render_formula("0.1.0", checksum)
 
+    def test_formula_installs_the_exact_generated_completions(self):
+        result = package.render_formula("0.1.0", "a" * 64, completion_root=self.root)
+        for name, (directory, filename) in SHELL_FILES.items():
+            marker = f"CNTRACE_{directory.split('_')[0].upper()}"
+            start = f"""({directory}/"{filename}").write <<~'{marker}'\n"""
+            self.assertIn(start, result)
+            content = result.split(start, 1)[1].split(f"    {marker}\n", 1)[0]
+            self.assertEqual(textwrap.dedent(content), (self.root / name).read_text(encoding="utf-8"))
+        for name in SHELL_FILES:
+            (self.root / name).write_text("    CNTRACE_BASH\n    CNTRACE_ZSH\n    CNTRACE_FISH\n")
+            with self.assertRaises(ValueError):
+                package.render_formula("0.1.0", "a" * 64, completion_root=self.root)
+            (self.root / name).write_text("restored\n")
+
     def test_intel_bottle_uses_installed_rust_without_changing_source_install_requirements(self):
         result = package.render_formula("0.1.0", "a" * 64)
         self.assertIn('depends_on "rust" => :build', result)
-        self.assertIn('ENV.prepend_path "PATH", Formula["rust"].opt_bin', result)
+        self.assertIn('ENV.prepend_path "PATH", formula_opt_bin("rust") if OS.mac? && Hardware::CPU.intel?', result)
         self.assertLess(result.index('ENV.prepend_path'), result.index('system "cargo"'))
 
 

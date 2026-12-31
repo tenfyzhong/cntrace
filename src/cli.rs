@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::builder::{PossibleValue, PossibleValuesParser, RangedU64ValueParser};
 use clap::error::{ContextKind, ErrorKind};
-use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, ValueHint, value_parser};
 
 use crate::i18n::Lang;
 
@@ -56,7 +56,8 @@ fn explicit_language(args: &[OsString]) -> Option<&str> {
     language
 }
 
-fn command(lang: Lang) -> Command {
+/// Build the shared command definition for parsing, help, and completion generation.
+pub fn command(lang: Lang) -> Command {
     let option = |id, short, key| {
         let mut arg = Arg::new(id)
             .long(id)
@@ -81,6 +82,7 @@ fn command(lang: Lang) -> Command {
         .arg(
             Arg::new("target")
                 .value_name("TARGET")
+                .value_hint(ValueHint::Hostname)
                 .required_unless_present("doctor")
                 .help_heading(lang.text("help_arguments").to_owned())
                 .help(lang.text("help_target").to_owned()),
@@ -128,11 +130,13 @@ fn command(lang: Lang) -> Command {
         .arg(
             option("asn-db", None, "help_asn_db")
                 .value_name("PATH")
+                .value_hint(ValueHint::FilePath)
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(
             option("country-db", None, "help_country_db")
                 .value_name("PATH")
+                .value_hint(ValueHint::FilePath)
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(flag("doctor", None, "help_doctor"))

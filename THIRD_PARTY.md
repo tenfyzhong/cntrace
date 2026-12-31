@@ -21,7 +21,7 @@ The binaries are built with the Rust standard library. For bundled library compo
 
 ## Cargo dependency licenses
 
-This inventory covers the locked normal and build dependencies for the release targets. It includes options declared by each crate and the accompanying license or notice files. See the [objc2 license declaration](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md) for the objc2 crates.
+This inventory covers the locked normal and build dependencies for the release targets and the clap_complete generator used for the bundled shell scripts. It includes options declared by each crate and the accompanying license or notice files. See the [objc2 license declaration](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md) for the objc2 crates.
 
 | Crate | Declared license | Text |
 | --- | --- | --- |
@@ -44,6 +44,7 @@ This inventory covers the locked normal and build dependencies for the release t
 | [cfg_aliases 0.2.2](https://crates.io/crates/cfg_aliases/0.2.2) | MIT | [LICENSE](#license-text-20), [NOTICES.md](#license-text-21) |
 | [clap 4.6.10](https://crates.io/crates/clap/4.6.10) | MIT OR Apache-2.0 | [LICENSE-APACHE](#license-text-6), [LICENSE-MIT](#license-text-7) |
 | [clap_builder 4.6.10](https://crates.io/crates/clap_builder/4.6.10) | MIT OR Apache-2.0 | [LICENSE-APACHE](#license-text-6), [LICENSE-MIT](#license-text-7) |
+| [clap_complete 4.6.9](https://crates.io/crates/clap_complete/4.6.9) | MIT OR Apache-2.0 | [LICENSE-APACHE](#license-text-8), [LICENSE-MIT](#license-text-7) |
 | [clap_derive 4.6.9](https://crates.io/crates/clap_derive/4.6.9) | MIT OR Apache-2.0 | [LICENSE-APACHE](#license-text-6), [LICENSE-MIT](#license-text-7) |
 | [clap_lex 1.1.2](https://crates.io/crates/clap_lex/1.1.2) | MIT OR Apache-2.0 | [LICENSE-APACHE](#license-text-6), [LICENSE-MIT](#license-text-7) |
 | [colorchoice 1.0.6](https://crates.io/crates/colorchoice/1.0.6) | MIT OR Apache-2.0 | [LICENSE-APACHE](#license-text-8), [LICENSE-MIT](#license-text-7) |

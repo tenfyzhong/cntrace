@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import textwrap
 import tomllib
 import zipfile
 
@@ -18,7 +19,12 @@ REPOSITORY = "tenfyzhong/cntrace"
 FORMULA = "tenfyzhong/tap/cntrace"
 TAP_FORMULA_PATH = "Library/Taps/tenfyzhong/homebrew-tap/Formula/cntrace.rb"
 ROOT = Path(__file__).resolve().parent.parent
-DOCUMENTS = ("README.md", "LICENSE", "THIRD_PARTY.md")
+DOCUMENTS = ("README.md", "README.zh-CN.md", "LICENSE", "THIRD_PARTY.md")
+COMPLETIONS = {
+    "completions/cntrace.bash": ("bash", "cntrace"),
+    "completions/_cntrace": ("zsh", "_cntrace"),
+    "completions/cntrace.fish": ("fish", "cntrace.fish"),
+}
 TARGETS = {
     "x86_64-unknown-linux-gnu": ("linux-x86_64", "tar.gz"),
     "aarch64-unknown-linux-gnu": ("linux-arm64", "tar.gz"),
@@ -62,7 +68,7 @@ def create_archive(version, target, binary, output, source_root=ROOT):
     is_zip = name.endswith(".zip")
     executable = "cntrace.exe" if is_zip else "cntrace"
     files = [(executable, binary, 0o755)]
-    files.extend((document, source_root / document, 0o644) for document in DOCUMENTS)
+    files.extend((name, source_root / name, 0o644) for name in (*DOCUMENTS, *COMPLETIONS))
     for _, path, _ in files:
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -112,7 +118,24 @@ def require_revision(revision):
         raise ValueError("Invalid source commit")
 
 
-def render_formula(version, source_sha256):
+def render_completions(root):
+    # The formula must be self-contained even if the tagged source predates
+    # these packaging files. Single-quoted heredocs preserve shell syntax.
+    blocks = []
+    for name, (shell, filename) in COMPLETIONS.items():
+        script = (root / name).read_text(encoding="utf-8")
+        marker = f"CNTRACE_{shell.upper()}"
+        if not script.strip() or any(line.strip() == marker for line in script.splitlines()):
+            raise ValueError(f"Invalid completion file: {name}")
+        blocks.append(
+            f"""    ({shell}_completion/"{filename}").write <<~'{marker}'\n"""
+            + textwrap.indent(script.rstrip("\n"), "      ")
+            + f"\n    {marker}"
+        )
+    return "\n".join(blocks)
+
+
+def render_formula(version, source_sha256, completion_root=ROOT):
     stable_version(version)
     require_hex(source_sha256, 64, "source archive SHA-256")
     path = ROOT / ".github" / "homebrew" / "cntrace.rb.in"
@@ -120,6 +143,7 @@ def render_formula(version, source_sha256):
         path.read_text(encoding="utf-8")
         .replace("@VERSION@", version)
         .replace("@SOURCE_SHA256@", source_sha256)
+        .replace("@COMPLETIONS@", render_completions(completion_root))
     )
 
 

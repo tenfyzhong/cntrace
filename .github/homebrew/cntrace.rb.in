@@ -10,13 +10,17 @@ class Cntrace < Formula
   depends_on "rust" => :build
 
   def install
-    ENV.prepend_path "PATH", Formula["rust"].opt_bin if OS.mac? && Hardware::CPU.intel?
+    ENV.prepend_path "PATH", formula_opt_bin("rust") if OS.mac? && Hardware::CPU.intel?
     system "cargo", "install", *std_cargo_args
     doc.install "README.md", "LICENSE", "THIRD_PARTY.md"
+@COMPLETIONS@
   end
 
   test do
     assert_equal "cntrace #{version}", shell_output("#{bin}/cntrace --version").strip
     assert_match "--max-hops", shell_output("#{bin}/cntrace --lang en --help")
+    assert_match "--report", (bash_completion/"cntrace").read
+    assert_match "--report", (zsh_completion/"_cntrace").read
+    assert_match "report", (fish_completion/"cntrace.fish").read
   end
 end

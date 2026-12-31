@@ -6,6 +6,10 @@ import third_party
 
 
 class LicenseTests(unittest.TestCase):
+    def test_shell_generator_is_in_the_published_notices(self):
+        notice = third_party.NOTICE.read_text(encoding="utf-8")
+        self.assertTrue(any(line.startswith("| [clap_complete ") for line in notice.splitlines()))
+
     def test_normalizes_indentation_before_markdown_rendering(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "LICENSE"

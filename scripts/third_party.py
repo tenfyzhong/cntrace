@@ -62,6 +62,8 @@ def render():
             "tree", "--locked", "--target", target, "--edges", "normal,build", "--prefix", "none",
         )))
     packages = json.loads(cargo("metadata", "--locked", "--format-version", "1"))["packages"]
+    # The generator is a development dependency whose shell templates ship in releases.
+    keys.update((p["name"], p["version"]) for p in packages if p["name"] == "clap_complete")
     keys = {key for key in keys if key[0] != "cntrace"}
     packages = sorted(
         (package for package in packages if (package["name"], package["version"]) in keys),
@@ -95,7 +97,8 @@ def render():
         "The [Rust copyright documentation](https://github.com/rust-lang/rust/blob/main/COPYRIGHT) "
         "describes this report. The Rust Project Contributors' MIT notice is reproduced below.",
         "## Cargo dependency licenses",
-        "This inventory covers the locked normal and build dependencies for the release targets. "
+        "This inventory covers the locked normal and build dependencies for the release targets "
+        "and the clap_complete generator used for the bundled shell scripts. "
         "It includes options declared by each crate and the accompanying license or notice files. "
         "See the [objc2 license declaration](https://github.com/madsmtm/objc2/blob/"
         "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md) for the objc2 crates.",
