@@ -90,7 +90,7 @@ def render():
         "## Trippy",
         contributions + " cntrace includes a modified copy of "
         "[trippy-core 0.13.0](https://github.com/fujiapple852/trippy/tree/0.13.0), "
-        "with interface binding and per-probe callbacks. The Apache 2.0 license is reproduced below.",
+        "with interface binding and repeated probes at a single TTL. The Apache 2.0 license is reproduced below.",
         "## Rust library",
         "The binaries are built with the Rust standard library. For bundled library components and "
         "their terms, see `COPYRIGHT-library.html` in the Rust toolchain used to build the binary. "

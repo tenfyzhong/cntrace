@@ -15,31 +15,25 @@ const EVIDENCE_ROUND_LIMIT: usize = 3;
 
 pub struct Live {
     lang: Lang,
-    rounds: usize,
-    current: usize,
     intro: String,
-    heading: String,
     widths: [usize; 6],
 }
 
 impl Live {
-    pub fn new(trace: &Trace, lang: Lang, color: bool, rounds: usize) -> Self {
-        // Streaming rows cannot depend on the widths of future replies.
+    pub fn new(trace: &Trace, lang: Lang, color: bool) -> Self {
         let ip_width = if trace.destination.is_ipv4() { 15 } else { 39 };
         let columns =
             ["hop", "IP", "ASN", "country", "rtt", "network"].map(|key| lang.text(key).to_owned());
-        let mut widths = [3, ip_width, 12, 2, 8, 0];
+        let mut widths = [3, ip_width, 12, 2, 28, 0];
         for (width, cell) in widths.iter_mut().zip(&columns) {
             *width = (*width).max(cell.width());
         }
-        let mut heading = String::new();
-        write_row(&mut heading, &columns, &widths, 4..5, color);
+        let mut intro = header(trace, lang);
+        write_row(&mut intro, &columns, &widths, 0..0, color);
+        intro.push('\n');
         Self {
             lang,
-            rounds,
-            current: 0,
-            intro: header(trace, lang),
-            heading,
+            intro,
             widths,
         }
     }
@@ -49,32 +43,52 @@ impl Live {
         out.flush()
     }
 
-    pub fn hop(
-        &mut self,
-        out: &mut impl io::Write,
-        round: usize,
-        sample: &Sample,
-    ) -> io::Result<()> {
-        let mut text = String::new();
-        if self.current != round {
-            self.current = round;
-            if self.rounds > 1 {
-                if round > 1 {
-                    text.push('\n');
-                }
-                let _ = writeln!(text, "{} {round}/{}", self.lang.text("round"), self.rounds);
-            }
-            text.push_str(&self.heading);
-        }
-        let [ip, asn, network, country] = responder(&[sample], self.lang);
-        let rtt = match sample.status.as_str() {
-            "timeout" => "*".to_owned(),
-            "failed" => "!".to_owned(),
-            _ => timing(sample.rtt_ms),
+    pub fn hop(&self, out: &mut impl io::Write, samples: &[Sample]) -> io::Result<()> {
+        let Some(first) = samples.first() else {
+            return Ok(());
         };
-        let cells = [sample.ttl.to_string(), ip, asn, country, rtt, network];
-        write_row(&mut text, &cells, &self.widths, 4..5, false);
-        out.write_all(text.as_bytes())?;
+        let mut line = String::new();
+        let mut remaining = samples;
+        // Keep attempts in send order. A change of responder starts another
+        // address and timing group on the same line, without repeating the TTL.
+        while !remaining.is_empty() {
+            let reply = remaining.iter().find(|s| s.ip.is_some());
+            let address = reply.and_then(|r| r.ip);
+            let end = remaining
+                .iter()
+                .position(|s| s.ip.is_some() && s.ip != address)
+                .unwrap_or(remaining.len());
+            let (group, rest) = remaining.split_at(end);
+            let times = group
+                .iter()
+                .map(|s| match s.status.as_str() {
+                    "timeout" => "*".to_owned(),
+                    "failed" => "!".to_owned(),
+                    _ => s
+                        .rtt_ms
+                        .map_or_else(|| NO_VALUE.to_owned(), |ms| format!("{ms:.2} ms")),
+                })
+                .collect::<Vec<_>>()
+                .join("  ");
+            if let Some(sample) = reply {
+                let [ip, asn, network, country] = responder(&[sample], self.lang);
+                if line.is_empty() {
+                    let cells = [first.ttl.to_string(), ip, asn, country, times, network];
+                    write_row(&mut line, &cells, &self.widths, 0..0, false);
+                } else {
+                    let _ = write!(line, "  {ip}  {asn}  {country}  {times}  {network}");
+                }
+            } else {
+                let _ = write!(
+                    line,
+                    "{:>width$}  {times}",
+                    first.ttl,
+                    width = self.widths[0]
+                );
+            }
+            remaining = rest;
+        }
+        writeln!(out, "{line}")?;
         out.flush()
     }
 }
@@ -138,8 +152,12 @@ pub fn detailed_report(report: &Report, lang: Lang, color: bool) -> String {
 pub fn summary(report: &Report, lang: Lang, detailed: bool, color: bool) -> String {
     let mut out = String::new();
 
-    if let Some(path) = observed_path(&report.rounds, lang) {
-        let _ = writeln!(out, "\n{} {path}", lang.text("path"));
+    if let Some((round, path)) = observed_path(&report.rounds, lang) {
+        let _ = write!(out, "\n{}", lang.text("path"));
+        if detailed {
+            let _ = write!(out, " ({} {round})", lang.text("round"));
+        }
+        let _ = writeln!(out, ": {path}");
     } else {
         out.push('\n');
     }
@@ -158,7 +176,7 @@ pub fn summary(report: &Report, lang: Lang, detailed: bool, color: bool) -> Stri
         lang.text(&report.verdict.reason)
     );
     if !report.verdict.evidence.is_empty() {
-        let evidence = evidence_positions(&report.verdict.evidence, lang);
+        let evidence = evidence_positions(&report.verdict.evidence, lang, detailed);
         let _ = writeln!(out, "  {evidence}");
     }
     if report.quality.path_changed {
@@ -298,7 +316,7 @@ fn percent(value: Option<f64>) -> String {
     value.map_or_else(|| NO_VALUE.to_owned(), |value| format!("{value:.1}%"))
 }
 
-fn observed_path(rounds: &[Vec<Sample>], lang: Lang) -> Option<String> {
+fn observed_path(rounds: &[Vec<Sample>], lang: Lang) -> Option<(usize, String)> {
     let (round, samples, _) = rounds
         .iter()
         .enumerate()
@@ -342,15 +360,26 @@ fn observed_path(rounds: &[Vec<Sample>], lang: Lang) -> Option<String> {
         }
         previous_ttl = Some(ttl);
     }
-    Some(format!(
-        "({} {}): {}",
-        lang.text("round"),
-        round + 1,
-        labels.join(" → ")
-    ))
+    Some((round + 1, labels.join(" → ")))
 }
 
-fn evidence_positions(positions: &[(usize, u8)], lang: Lang) -> String {
+fn evidence_hops(ttls: &BTreeSet<u8>, lang: Lang) -> String {
+    let mut hops = ttls
+        .iter()
+        .take(EVIDENCE_HOP_LIMIT)
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if ttls.len() > EVIDENCE_HOP_LIMIT {
+        let _ = write!(hops, ", … (+{})", ttls.len() - EVIDENCE_HOP_LIMIT);
+    }
+    format!("{} {hops}", lang.text("hop"))
+}
+
+fn evidence_positions(positions: &[(usize, u8)], lang: Lang, detailed: bool) -> String {
+    if !detailed {
+        return evidence_hops(&positions.iter().map(|&(_, ttl)| ttl).collect(), lang);
+    }
     let mut rounds = BTreeMap::<usize, BTreeSet<u8>>::new();
     for &(round, ttl) in positions {
         rounds.entry(round).or_default().insert(ttl);
@@ -359,19 +388,10 @@ fn evidence_positions(positions: &[(usize, u8)], lang: Lang) -> String {
         .iter()
         .take(EVIDENCE_ROUND_LIMIT)
         .map(|(round, ttls)| {
-            let mut hops = ttls
-                .iter()
-                .take(EVIDENCE_HOP_LIMIT)
-                .map(u8::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            if ttls.len() > EVIDENCE_HOP_LIMIT {
-                let _ = write!(hops, ", … (+{})", ttls.len() - EVIDENCE_HOP_LIMIT);
-            }
             format!(
-                "{} {round} [{} {hops}]",
+                "{} {round} [{}]",
                 lang.text("round"),
-                lang.text("hop")
+                evidence_hops(ttls, lang)
             )
         })
         .collect::<Vec<_>>();
@@ -390,6 +410,7 @@ fn write_table(out: &mut String, rows: &[Vec<String>], color: bool) {
     }
     for (index, row) in rows.iter().enumerate() {
         write_row(out, row, &widths, 5..row.len(), color && index == 0);
+        out.push('\n');
     }
 }
 
@@ -416,7 +437,6 @@ fn write_row(
         }
     }
     paint(out, line.trim_end(), "1", bold);
-    out.push('\n');
 }
 
 fn paint(out: &mut String, text: &str, style: &str, color: bool) {
@@ -476,14 +496,62 @@ mod tests {
 
     fn quick(report: &Report, lang: Lang, color: bool) -> String {
         let mut out = Vec::new();
-        let mut live = Live::new(&report.trace, lang, color, report.rounds.len());
+        let live = Live::new(&report.trace, lang, color);
         live.start(&mut out).unwrap();
-        for (index, round) in report.rounds.iter().enumerate() {
-            for sample in round {
-                live.hop(&mut out, index + 1, sample).unwrap();
-            }
+        for hop in &report.quality.hops {
+            let samples: Vec<_> = report
+                .rounds
+                .iter()
+                .flatten()
+                .filter(|s| s.ttl == hop.ttl)
+                .cloned()
+                .collect();
+            live.hop(&mut out, &samples).unwrap();
         }
         String::from_utf8(out).unwrap() + &summary(report, lang, false, color)
+    }
+
+    #[test]
+    fn one_row_per_ttl_with_three_results_in_send_order() {
+        let a = sample(1, "192.0.2.1", 3.0, "ct163");
+        let timeout = Sample {
+            ip: None,
+            rtt_ms: None,
+            status: "timeout".into(),
+            ..a.clone()
+        };
+        let failed = Sample {
+            ttl: 2,
+            status: "failed".into(),
+            ..timeout.clone()
+        };
+        let b = sample(2, "192.0.2.2", 4.0, "cn2");
+        let c = sample(2, "192.0.2.3", 5.0, "cmi");
+        let report = report(vec![
+            vec![a.clone(), b],
+            vec![timeout, failed],
+            vec![
+                Sample {
+                    rtt_ms: Some(1.),
+                    ..a
+                },
+                c,
+            ],
+        ]);
+        let text = quick(&report, Lang::English, false);
+        let table = text.split("Network path").next().unwrap();
+        assert_eq!(table.matches("ASN").count(), 1);
+        assert!(!text.contains("Round"));
+        let rows: Vec<_> = table
+            .lines()
+            .filter(|line| line.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].matches("192.0.2.1").count(), 1);
+        assert!(rows[0].contains("3.00 ms  *  1.00 ms"));
+        assert!(rows[1].contains("192.0.2.2") && rows[1].contains("192.0.2.3"));
+        assert!(rows[1].find("4.00 ms").unwrap() < rows[1].find('!').unwrap());
+        assert!(rows[1].find('!').unwrap() < rows[1].find("5.00 ms").unwrap());
     }
 
     #[test]
@@ -497,28 +565,26 @@ mod tests {
         ]);
         let lang = Lang::English;
         let mut out = std::io::BufWriter::new(Vec::new());
-        let mut live = Live::new(&report.trace, lang, false, report.rounds.len());
+        let live = Live::new(&report.trace, lang, false);
         live.start(&mut out).unwrap();
         assert!(out.get_ref().starts_with(b"cntrace"));
-        for (index, round) in report.rounds.iter().enumerate() {
-            for sample in round {
-                live.hop(&mut out, index + 1, sample).unwrap();
-                let visible = std::str::from_utf8(out.get_ref()).unwrap();
-                assert!(
-                    visible
-                        .lines()
-                        .last()
-                        .unwrap()
-                        .contains(&sample.ip.unwrap().to_string())
-                );
-                assert!(!visible.contains("Network path"));
-            }
-        }
+        let first = [report.rounds[0][0].clone(), report.rounds[1][0].clone()];
+        live.hop(&mut out, &first).unwrap();
+        let visible = std::str::from_utf8(out.get_ref()).unwrap();
+        assert!(visible.contains("192.0.2.1") && visible.contains("192.0.2.3"));
+        assert!(!visible.contains("192.0.2.2"));
+        assert!(!visible.contains("Network path"));
+        live.hop(&mut out, &report.rounds[0][1..]).unwrap();
+        assert!(
+            std::str::from_utf8(out.get_ref())
+                .unwrap()
+                .contains("192.0.2.2")
+        );
         let mut rendered = String::from_utf8(out.into_inner().unwrap()).unwrap();
         rendered.push_str(&summary(&report, lang, false, false));
         assert_eq!(rendered.matches("Network path").count(), 1);
-        assert_eq!(rendered.matches("Round 1/2").count(), 1);
-        assert_eq!(rendered.matches("Round 2/2").count(), 1);
+        assert_eq!(rendered.matches("ASN").count(), 1);
+        assert!(!rendered.contains("Round 1/2"));
         for sample in report.rounds.iter().flatten() {
             assert_eq!(rendered.matches(&sample.ip.unwrap().to_string()).count(), 1);
         }
@@ -557,9 +623,22 @@ mod tests {
             .lines()
             .find(|line| line.starts_with("Network path"))
             .unwrap();
-        assert!(path.contains("Round 2"));
+        assert!(!rendered.contains("Probe 1"));
+        assert!(!rendered.contains("Probe 2"));
+        assert!(detailed_report(&report, Lang::English, false).contains("Round 2"));
         assert!(path.contains("China Mobile CMIN2"));
         assert!(!path.contains("China Telecom CN2"));
+    }
+
+    #[test]
+    fn quick_evidence_lists_each_ttl_once_across_probes() {
+        let mut report = report(vec![]);
+        report.verdict.evidence = vec![(1, 4), (2, 4), (3, 4), (3, 6)];
+        let quick = summary(&report, Lang::English, false, false);
+        assert!(quick.contains("Hop 4, 6"));
+        assert!(!quick.contains("Probe 1"));
+        let detailed = summary(&report, Lang::English, true, false);
+        assert!(detailed.contains("Round 3 [Hop 4, 6]"));
     }
 
     #[test]

@@ -89,15 +89,14 @@ fn run(args: &Args, lang: Lang) -> Result<bool> {
     let color =
         io::stdout().is_terminal() && !args.no_color && std::env::var_os("NO_COLOR").is_none();
     let mut stdout = io::stdout().lock();
-    let mut live =
-        (!args.json && !args.report).then(|| render::Live::new(&trace, lang, color, args.queries));
+    let live = args.quick().then(|| render::Live::new(&trace, lang, color));
     if let Some(live) = &live {
         live.start(&mut stdout)?;
     }
     let rounds = probes
-        .run(args, &link, destination, &database, |round, sample| {
-            if let Some(live) = &mut live {
-                live.hop(&mut stdout, round, sample)?;
+        .run(args, &link, destination, &database, |hop| {
+            if let Some(live) = &live {
+                live.hop(&mut stdout, hop)?;
             }
             Ok(())
         })

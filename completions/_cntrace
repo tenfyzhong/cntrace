@@ -17,8 +17,8 @@ _cntrace() {
     _arguments "${_arguments_options[@]}" : \
 '-p+[Set the TCP or UDP destination port (1–65535).]:PORT:_default' \
 '--port=[Set the TCP or UDP destination port (1–65535).]:PORT:_default' \
-'-q+[Set the number of rounds (1–1000, default\: 3 for a trace or 20 for a report).]:COUNT:_default' \
-'--queries=[Set the number of rounds (1–1000, default\: 3 for a trace or 20 for a report).]:COUNT:_default' \
+'-q+[Set probes per hop for quick traces or rounds for reports and JSON (1–1000, default 3 or 20 with --report).]:COUNT:_default' \
+'--queries=[Set probes per hop for quick traces or rounds for reports and JSON (1–1000, default 3 or 20 with --report).]:COUNT:_default' \
 '-m+[Set the maximum hop count (1–254, default\: 30).]:HOPS:_default' \
 '--max-hops=[Set the maximum hop count (1–254, default\: 30).]:HOPS:_default' \
 '--timeout=[Set the probe timeout in milliseconds (1–60000, default\: 1000).]:MS:_default' \

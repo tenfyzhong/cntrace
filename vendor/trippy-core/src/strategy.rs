@@ -1,4 +1,4 @@
-// Modified for cntrace to publish settled probes during a round.
+// Modified for cntrace to probe one TTL repeatedly with a shared deadline.
 use self::state::TracerState;
 use crate::config::StrategyConfig;
 use crate::error::{Error, Result};
@@ -69,27 +69,12 @@ impl<F: Fn(&Round<'_>)> Strategy<F> {
 
     /// Run a continuous trace and publish results.
     #[instrument(skip(self, network), level = "trace")]
-    pub fn run<N: Network>(self, network: N) -> Result<()> {
-        self.run_with_probes(network, |_| Ok(()))
-    }
-
-    pub(crate) fn run_with_probes<N: Network>(
-        self,
-        mut network: N,
-        mut on_probe: impl FnMut(&ProbeStatus) -> Result<()>,
-    ) -> Result<()> {
+    pub fn run<N: Network>(self, mut network: N) -> Result<()> {
         let mut state = TracerState::new(self.config);
         while !state.finished(self.config.max_rounds) {
             self.send_request(&mut network, &mut state)?;
             self.recv_response(&mut network, &mut state)?;
-            let done = self.round_complete(&state);
-            for probe in state.take_ready(done) {
-                on_probe(probe)?;
-            }
-            if done {
-                self.publish_trace(&state);
-                state.advance_round(self.config.first_ttl);
-            }
+            self.update_round(&mut state);
         }
         Ok(())
     }
@@ -113,38 +98,55 @@ impl<F: Fn(&Round<'_>)> Strategy<F> {
                 < TimeToLive(self.config.max_inflight.0)
         };
         if !st.target_found() && st.ttl() <= self.config.max_ttl && can_send_ttl {
-            let sent = SystemTime::now();
-            match self.config.protocol {
-                Protocol::Icmp => {
-                    let probe = st.next_probe(sent);
-                    Self::do_send(network, st, probe)?;
-                }
-                Protocol::Udp => {
-                    let probe = st.next_probe(sent);
-                    Self::do_send(network, st, probe)?;
-                }
-                Protocol::Tcp => {
-                    let mut probe = if st.round_has_capacity() {
-                        st.next_probe(sent)
-                    } else {
-                        return Err(Error::InsufficientCapacity);
-                    };
-                    while let Err(err) = Self::do_send(network, st, probe) {
-                        match err {
-                            Error::AddressInUse(_) => {
-                                if st.round_has_capacity() {
-                                    probe = st.reissue_probe(SystemTime::now());
-                                } else {
-                                    return Err(Error::InsufficientCapacity);
-                                }
-                            }
-                            other => return Err(other),
-                        }
-                    }
-                }
+            if !st.round_has_capacity() {
+                return Err(Error::InsufficientCapacity);
             }
+            let probe = st.next_probe(SystemTime::now());
+            self.dispatch(network, st, probe)?;
         }
         Ok(())
+    }
+
+    /// Probe a single TTL. Even an early destination reply must not suppress
+    /// the remaining attempts at this hop. Each attempt gets its own sequence.
+    pub(crate) fn run_hop<N: Network>(self, mut network: N, count: u8) -> Result<Vec<ProbeStatus>> {
+        let mut state = TracerState::new(self.config);
+        for _ in 0..count {
+            if !state.round_has_capacity() {
+                return Err(Error::InsufficientCapacity);
+            }
+            let probe = state.next_probe_at(self.config.first_ttl, SystemTime::now());
+            self.dispatch(&mut network, &mut state, probe)?;
+        }
+        let start = std::time::Instant::now();
+        while state
+            .probes()
+            .iter()
+            .any(|p| matches!(p, ProbeStatus::Awaited(_)))
+            && start.elapsed() < self.config.max_round_duration
+        {
+            self.recv_response(&mut network, &mut state)?;
+        }
+        Ok(state.probes().to_vec())
+    }
+
+    fn dispatch<N: Network>(
+        &self,
+        network: &mut N,
+        st: &mut TracerState,
+        mut probe: Probe,
+    ) -> Result<()> {
+        loop {
+            match Self::do_send(network, st, probe) {
+                Err(Error::AddressInUse(_)) if self.config.protocol == Protocol::Tcp => {
+                    if !st.round_has_capacity() {
+                        return Err(Error::InsufficientCapacity);
+                    }
+                    probe = st.reissue_probe(SystemTime::now());
+                }
+                result => return result,
+            }
+        }
     }
 
     /// Send the probe and handle errors.
@@ -195,7 +197,7 @@ impl<F: Fn(&Round<'_>)> Strategy<F> {
         Ok(())
     }
 
-    /// Check if the round is complete.
+    /// Check if the round is complete and publish the results.
     ///
     /// A round is considered to be complete when:
     ///
@@ -204,14 +206,17 @@ impl<F: Fn(&Round<'_>)> Strategy<F> {
     /// 3 - either:
     ///     A - the target has been found OR
     ///     B - the target has not been found and the round has exceeded the maximum round duration
-    fn round_complete(&self, st: &TracerState) -> bool {
+    fn update_round(&self, st: &mut TracerState) {
         let now = SystemTime::now();
         let round_duration = now.duration_since(st.round_start()).unwrap_or_default();
         let round_min = round_duration > self.config.min_round_duration;
         let grace_exceeded = exceeds(st.received_time(), now, self.config.grace_duration);
         let round_max = round_duration > self.config.max_round_duration;
         let target_found = st.target_found();
-        round_min && grace_exceeded && target_found || round_max
+        if round_min && grace_exceeded && target_found || round_max {
+            self.publish_trace(st);
+            st.advance_round(self.config.first_ttl);
+        }
     }
 
     /// Publish details of all `ProbeStatus` in the completed round.
@@ -488,44 +493,48 @@ mod tests {
     use std::num::NonZeroUsize;
 
     #[test]
-    fn first_reply_is_visible_before_next_send() {
-        use std::sync::{Arc, Mutex};
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let visible = Arc::clone(&observed);
-        let mut network = MockNetwork::new();
-        network
-            .expect_send_probe()
-            .times(2)
-            .returning(move |probe| {
-                if probe.ttl == TimeToLive(2) {
-                    assert_eq!(*visible.lock().unwrap(), [1]);
-                    return Err(Error::InsufficientCapacity);
-                }
-                Ok(())
-            });
-        let reply =
-            Response::TimeExceeded(response_data(SystemTime::now()), IcmpPacketCode(0), None);
-        network
-            .expect_recv_probe()
-            .times(1)
-            .return_once(move || Ok(Some(reply)));
+    fn hop_repeats_one_ttl_and_preserves_query_order() -> anyhow::Result<()> {
         let config = StrategyConfig {
             target_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
             initial_sequence: Sequence(33434),
-            max_ttl: TimeToLive(2),
-            max_rounds: Some(MaxRounds(NonZeroUsize::MIN)),
+            first_ttl: TimeToLive(254),
+            max_ttl: TimeToLive(254),
+            max_round_duration: Duration::from_secs(1),
             ..Default::default()
         };
-        let result = Strategy::new(&config, |_| panic!("unexpected round completion"))
-            .run_with_probes(network, |probe| {
-                match probe {
-                    ProbeStatus::Complete(p) => observed.lock().unwrap().push(p.ttl.0),
-                    _ => panic!("unexpected probe"),
-                }
-                Ok(())
-            });
-        assert!(matches!(result, Err(Error::InsufficientCapacity)));
-        assert_eq!(*observed.lock().unwrap(), [1]);
+        let mut network = MockNetwork::new();
+        let mut sequence = 33434;
+        network.expect_send_probe().times(3).returning(move |p| {
+            assert_eq!(p.ttl, TimeToLive(254));
+            assert_eq!(p.sequence, Sequence(sequence));
+            sequence += 1;
+            Ok(())
+        });
+        // The first response belongs to a sequence outside this batch.
+        let mut replies = [33437, 33436, 33434, 33435].into_iter();
+        network.expect_recv_probe().times(4).returning(move || {
+            let sequence = replies.next().unwrap();
+            let data = ResponseData::new(
+                SystemTime::now(),
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ProtocolResponse::Icmp(IcmpProtocolResponse {
+                    identifier: 0,
+                    sequence,
+                    tos: None,
+                }),
+            );
+            Ok(Some(Response::EchoReply(data, IcmpPacketCode(0))))
+        });
+        let results = Strategy::new(&config, |_| {}).run_hop(network, 3)?;
+        let sequences: Vec<_> = results
+            .iter()
+            .map(|p| match p {
+                ProbeStatus::Complete(reply) => reply.sequence.0,
+                _ => panic!("missing reply"),
+            })
+            .collect();
+        assert_eq!(sequences, [33434, 33435, 33436]);
+        Ok(())
     }
 
     #[test]
@@ -966,8 +975,6 @@ mod state {
         config: StrategyConfig,
         /// The state of all `ProbeStatus` requests and responses.
         buffer: [ProbeStatus; BUFFER_SIZE as usize],
-        /// First sequence offset not yet delivered to the probe handler.
-        next_output: usize,
         /// An increasing sequence number for every `EchoRequest`.
         sequence: Sequence,
         /// The starting sequence number of the current round.
@@ -996,7 +1003,6 @@ mod state {
             Self {
                 config,
                 buffer: from_fn(|_| ProbeStatus::default()),
-                next_output: 0,
                 sequence: config.initial_sequence,
                 round_sequence: config.initial_sequence,
                 ttl: config.first_ttl,
@@ -1013,18 +1019,6 @@ mod state {
         pub fn probes(&self) -> &[ProbeStatus] {
             let round_size = self.sequence - self.round_sequence;
             &self.buffer[..round_size.0 as usize]
-        }
-
-        /// A gap can still receive a late reply until the round closes.
-        pub fn take_ready(&mut self, done: bool) -> &[ProbeStatus] {
-            let start = self.next_output;
-            let remaining = &self.probes()[start..];
-            let count = remaining
-                .iter()
-                .take_while(|p| done || !matches!(p, ProbeStatus::Awaited(_)))
-                .count();
-            self.next_output += count;
-            &self.buffer[start..self.next_output]
         }
 
         /// Get the `ProbeStatus` for `sequence`
@@ -1058,7 +1052,7 @@ mod state {
 
         /// Is `sequence` in the current round?
         pub fn in_round(&self, sequence: Sequence) -> bool {
-            sequence >= self.round_sequence && sequence.0 - self.round_sequence.0 < BUFFER_SIZE
+            sequence >= self.round_sequence && sequence < self.sequence
         }
 
         /// Do we have capacity in the current round for another sequence?
@@ -1081,21 +1075,25 @@ mod state {
         /// `1..254` to allow us to use a `u8`.
         #[instrument(skip(self), level = "trace")]
         pub fn next_probe(&mut self, sent: SystemTime) -> Probe {
+            self.next_probe_at(self.ttl, sent)
+        }
+
+        pub fn next_probe_at(&mut self, ttl: TimeToLive, sent: SystemTime) -> Probe {
             let (src_port, dest_port, identifier, flags) = self.probe_data();
             let probe = Probe::new(
                 self.sequence,
                 identifier,
                 src_port,
                 dest_port,
-                self.ttl,
+                ttl,
                 self.round,
                 sent,
                 flags,
             );
             let probe_index = usize::from(self.sequence - self.round_sequence);
             self.buffer[probe_index] = ProbeStatus::Awaited(probe.clone());
-            debug_assert!(self.ttl < TimeToLive(u8::MAX));
-            self.ttl += TimeToLive(1);
+            debug_assert!(ttl < TimeToLive(u8::MAX));
+            self.ttl = ttl + TimeToLive(1);
             debug_assert!(self.sequence < Sequence(u16::MAX));
             self.sequence += Sequence(1);
             probe
@@ -1265,21 +1263,9 @@ mod state {
         #[instrument(skip(self), level = "trace")]
         pub fn complete_probe(&mut self, resp: StrategyResponse) {
             // Retrieve and update the `ProbeStatus` at `sequence`.
-            let probe = self.probe_at(resp.sequence);
-            let awaited = match probe {
-                ProbeStatus::Awaited(awaited) => awaited,
-                // there is a valid scenario for TCP where a probe is already
-                // `Complete`, see `test_tcp_dest_unreachable_and_refused`.
-                ProbeStatus::Complete(_) => {
-                    return;
-                }
-                _ => {
-                    debug_assert!(
-                        false,
-                        "completed probe was not in Awaited state (probe={probe:#?})"
-                    );
-                    return;
-                }
+            // Ignore duplicate replies and sequence slots skipped on TCP retries.
+            let ProbeStatus::Awaited(awaited) = self.probe_at(resp.sequence) else {
+                return;
             };
             let completed = awaited.complete(
                 resp.addr,
@@ -1336,7 +1322,6 @@ mod state {
             }
             self.target_found = false;
             self.round_sequence = self.sequence;
-            self.next_output = 0;
             self.received_time = None;
             self.round_start = SystemTime::now();
             self.max_received_ttl = None;
@@ -1375,17 +1360,16 @@ mod state {
         use std::time::Duration;
 
         #[test]
-        fn streamed_probes_match_the_round_for_every_reply_order_and_loss_pattern() {
+        fn same_ttl_queries_keep_their_slots_for_every_reply_order_and_loss_pattern() {
             use itertools::Itertools;
             let mut state = TracerState::new(cfg(Sequence(33434)));
             let now = SystemTime::now();
             for order in (0..4).permutations(4) {
                 for lost in 0..16 {
-                    assert!(state.take_ready(false).is_empty());
-                    let probes: Vec<_> = (0..4).map(|_| state.next_probe(now)).collect();
-                    state.next_probe(now);
+                    let ttl = TimeToLive(42);
+                    let probes: Vec<_> = (0..4).map(|_| state.next_probe_at(ttl, now)).collect();
+                    state.next_probe_at(ttl, now);
                     state.fail_probe();
-                    let mut emitted = Vec::new();
                     for &index in &order {
                         if lost & (1 << index) == 0 {
                             state.complete_probe(StrategyResponse {
@@ -1401,13 +1385,26 @@ mod state {
                                 exts: None,
                             });
                         }
-                        emitted.extend_from_slice(state.take_ready(false));
-                        assert!(!emitted.iter().any(|p| matches!(p, ProbeStatus::Awaited(_))));
-                        assert!(state.probes().starts_with(&emitted));
                     }
-                    emitted.extend_from_slice(state.take_ready(true));
-                    assert_eq!(emitted, state.probes());
-                    assert!(state.take_ready(true).is_empty());
+                    for (i, status) in state.probes().iter().enumerate() {
+                        let expected = if i == 4 {
+                            "failed"
+                        } else if lost & (1 << i) != 0 {
+                            "timeout"
+                        } else {
+                            "reply"
+                        };
+                        let (kind, actual_ttl, seq) = match status {
+                            ProbeStatus::Failed(p) => ("failed", p.ttl, p.sequence),
+                            ProbeStatus::Awaited(p) => ("timeout", p.ttl, p.sequence),
+                            ProbeStatus::Complete(p) => ("reply", p.ttl, p.sequence),
+                            _ => panic!("unexpected probe"),
+                        };
+                        assert_eq!(kind, expected);
+                        assert_eq!(actual_ttl, ttl);
+                        assert_eq!(seq.0, probes[0].sequence.0 + i as u16);
+                    }
+                    assert_eq!(state.probes().len(), 5);
                     state.advance_round(TimeToLive(1));
                 }
             }
@@ -1704,20 +1701,22 @@ mod state {
 
         #[test]
         fn test_in_round() {
-            let state = TracerState::new(cfg(Sequence(33434)));
+            let mut state = TracerState::new(cfg(Sequence(33434)));
+            assert!(!state.in_round(Sequence(33434)));
+            state.next_probe(SystemTime::now());
             assert!(state.in_round(Sequence(33434)));
-            assert!(state.in_round(Sequence(33945)));
+            assert!(!state.in_round(Sequence(33435)));
             assert!(!state.in_round(Sequence(33946)));
         }
 
         #[test]
-        #[should_panic(expected = "assertion failed: !state.in_round(Sequence(64491))")]
         fn test_in_delayed_probe_not_in_round() {
             let mut state = TracerState::new(cfg(Sequence(64000)));
             for _ in 0..55 {
                 _ = state.next_probe(SystemTime::now());
             }
             state.advance_round(TimeToLive(1));
+            assert!(!state.in_round(Sequence(64054)));
             assert!(!state.in_round(Sequence(64491)));
         }
 

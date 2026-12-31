@@ -29,6 +29,12 @@ pub struct Args {
     pub doctor: bool,
 }
 
+impl Args {
+    pub fn quick(&self) -> bool {
+        !self.json && !self.report
+    }
+}
+
 pub fn parse() -> (Args, Lang) {
     let input: Vec<OsString> = std::env::args_os().collect();
     let lang = Lang::detect(explicit_language(&input));

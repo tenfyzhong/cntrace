@@ -2,7 +2,7 @@ use crate::{cli::Args, direct::Direct};
 use crate::{geo::Database, model::Sample};
 use anyhow::{Result, ensure};
 use std::net::IpAddr;
-use std::{io, time::Duration};
+use std::{cell::RefCell, io, time::Duration};
 use trippy_core::{Builder, IcmpPacketType, Port, PortDirection, PrivilegeMode};
 use trippy_core::{ProbeStatus, Protocol};
 use trippy_privilege::Privilege;
@@ -12,16 +12,12 @@ pub fn permission() -> Result<bool> {
     Ok(!p.needs_privileges() || p.has_privileges())
 }
 
-fn observe<'a>(
-    samples: &'a mut Vec<Sample>,
+fn observe(
     probe: &ProbeStatus,
     protocol: Protocol,
     target: IpAddr,
     geo: &Database,
-) -> Option<&'a Sample> {
-    if samples.last().is_some_and(|sample| sample.target) {
-        return None;
-    }
+) -> Option<Sample> {
     let (ttl, status, ip, rtt_ms, reached) = match probe {
         ProbeStatus::NotSent | ProbeStatus::Skipped => return None,
         ProbeStatus::Failed(p) => (p.ttl.0, "failed", None, None, false),
@@ -54,15 +50,65 @@ fn observe<'a>(
             )
         }
     };
-    samples.push(Sample {
+    Some(Sample {
         ttl,
         status: status.into(),
         ip,
         rtt_ms,
         target: reached,
         geo: ip.map(|addr| geo.lookup(addr)).unwrap_or_default(),
-    });
-    samples.last()
+    })
+}
+
+fn observe_round(
+    probes: &[ProbeStatus],
+    protocol: Protocol,
+    target: IpAddr,
+    geo: &Database,
+) -> Vec<Sample> {
+    let mut samples = Vec::new();
+    for sample in probes
+        .iter()
+        .filter_map(|probe| observe(probe, protocol, target, geo))
+    {
+        let reached = sample.target;
+        samples.push(sample);
+        if reached {
+            break;
+        }
+    }
+    samples
+}
+
+// Bound simultaneous sockets for large -q values. A query keeps its position
+// across TTLs so route evidence and statistics use the same samples as stdout.
+const BATCH_SIZE: usize = 32;
+
+fn walk_hops(
+    queries: usize,
+    max_hops: u8,
+    mut probe: impl FnMut(u8, u8) -> Result<Vec<Sample>>,
+    mut publish: impl FnMut(&[Sample]) -> io::Result<()>,
+) -> Result<Vec<Vec<Sample>>> {
+    let mut rounds = vec![Vec::new(); queries];
+    for ttl in 1..=max_hops {
+        let mut hop = Vec::with_capacity(queries);
+        while hop.len() < queries {
+            let count = (queries - hop.len()).min(BATCH_SIZE) as u8;
+            let batch = probe(ttl, count)?;
+            ensure!(batch.len() == usize::from(count), "incomplete probe batch");
+            hop.extend(batch);
+        }
+        publish(&hop)?;
+        let reached = hop.iter().any(|sample| sample.target);
+        for (round, sample) in rounds.iter_mut().zip(hop) {
+            round.push(sample);
+        }
+        if reached {
+            break;
+        }
+    }
+    Ok(rounds)
 }
 
 pub struct Probes {
@@ -88,13 +134,10 @@ impl Probes {
         link: &Direct,
         target: IpAddr,
         geo: &Database,
-        mut on_hop: impl FnMut(usize, &Sample) -> io::Result<()>,
+        on_hop: impl FnMut(&[Sample]) -> io::Result<()>,
     ) -> Result<Vec<Vec<Sample>>> {
         let timeout = Duration::from_millis(args.timeout);
-        let mut rounds = Vec::with_capacity(args.queries);
-        // Open a fresh, explicitly bound channel per round. A changed scoped
-        // route must stop the trace before any packet of the next round.
-        for round in 1..=args.queries {
+        let builder = || -> Result<Builder> {
             link.verify(target)?;
             ensure!(permission()?, "raw socket permissions required");
             let mode = if cfg!(target_os = "macos") {
@@ -105,7 +148,7 @@ impl Probes {
             let ports = self.port.map_or(PortDirection::None, |port| {
                 PortDirection::FixedDest(Port(port))
             });
-            let tracer = Builder::new(target)
+            Ok(Builder::new(target)
                 .source_addr(Some(link.source))
                 .egress(link.name.clone(), link.index)
                 .protocol(self.protocol)
@@ -118,20 +161,46 @@ impl Probes {
                 .max_ttl(args.max_hops)
                 .max_inflight(args.max_hops + 1)
                 .read_timeout(Duration::from_millis(5))
-                .tcp_connect_timeout(timeout)
-                .min_round_duration(timeout.min(Duration::from_millis(350)))
-                .grace_duration(timeout.min(Duration::from_millis(150)))
-                .max_round_duration(timeout + Duration::from_millis(u64::from(args.max_hops) * 5))
-                .build()?;
-            let mut samples = Vec::new();
-            tracer.run_with_probes(|probe| {
-                if let Some(sample) = observe(&mut samples, probe, self.protocol, target, geo) {
-                    on_hop(round, sample).map_err(|e| trippy_core::Error::Other(e.to_string()))?;
-                }
-                Ok(())
-            })?;
-            rounds.push(samples);
-        }
+                .tcp_connect_timeout(timeout))
+        };
+        let rounds = if args.quick() {
+            walk_hops(
+                args.queries,
+                args.max_hops,
+                |ttl, count| {
+                    let probes = builder()?
+                        .first_ttl(ttl)
+                        .max_round_duration(timeout)
+                        .build()?
+                        .run_hop(count)?;
+                    Ok(probes
+                        .iter()
+                        .filter_map(|p| observe(p, self.protocol, target, geo))
+                        .collect())
+                },
+                on_hop,
+            )?
+        } else {
+            let rounds = RefCell::new(Vec::with_capacity(args.queries));
+            for _ in 0..args.queries {
+                builder()?
+                    .min_round_duration(timeout.min(Duration::from_millis(350)))
+                    .grace_duration(timeout.min(Duration::from_millis(150)))
+                    .max_round_duration(
+                        timeout + Duration::from_millis(u64::from(args.max_hops) * 5),
+                    )
+                    .build()?
+                    .run_with(|round| {
+                        rounds.borrow_mut().push(observe_round(
+                            round.probes,
+                            self.protocol,
+                            target,
+                            geo,
+                        ));
+                    })?;
+            }
+            rounds.into_inner()
+        };
         link.verify(target)?;
         Ok(rounds)
     }
@@ -154,6 +223,52 @@ mod tests {
             round: RoundId(0),
             sent: std::time::UNIX_EPOCH,
             flags: Flags::empty(),
+        }
+    }
+
+    #[test]
+    fn each_hop_is_published_before_advancing_even_across_batch_boundaries() {
+        use std::cell::Cell;
+        for queries in [1, 3, 31, 32, 33, 255, 1000] {
+            let visible = Cell::new(0);
+            let mut sent = 0;
+            let rounds = walk_hops(
+                queries,
+                5,
+                |ttl, count| {
+                    assert_eq!(visible.get(), ttl - 1);
+                    assert!(count > 0 && count <= 32);
+                    let mut samples = Vec::new();
+                    for _ in 0..count {
+                        let index = sent % queries;
+                        sent += 1;
+                        samples.push(Sample {
+                            ttl,
+                            ip: Some(IpAddr::from([192, 0, 2, ttl])),
+                            geo: Default::default(),
+                            rtt_ms: Some(index as f64),
+                            target: ttl == 3 && index == 0,
+                            status: "reply".into(),
+                        });
+                    }
+                    Ok(samples)
+                },
+                |hop| {
+                    let ttl = visible.get() + 1;
+                    assert_eq!(hop.len(), queries);
+                    assert!(hop.iter().all(|s| s.ttl == ttl));
+                    visible.set(ttl);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(visible.get(), 3);
+            assert_eq!(sent, queries * 3);
+            assert_eq!(rounds.len(), queries);
+            for (index, round) in rounds.iter().enumerate() {
+                assert_eq!(round.len(), 3);
+                assert!(round.iter().all(|s| s.rtt_ms == Some(index as f64)));
+            }
         }
     }
 
@@ -184,14 +299,7 @@ mod tests {
             }),
             ProbeStatus::Awaited(sent(3)),
         ];
-        let mut result = Vec::new();
-        let mut emitted = Vec::new();
-        for probe in &probes {
-            if let Some(sample) = observe(&mut result, probe, Protocol::Tcp, target, &geo) {
-                emitted.push(sample.ttl);
-            }
-        }
-        assert_eq!(emitted, [1, 2]);
+        let result = observe_round(&probes, Protocol::Tcp, target, &geo);
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].status, "timeout");
         assert_eq!(result[1].rtt_ms, Some(19.));
