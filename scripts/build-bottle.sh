@@ -52,7 +52,20 @@ check_installation() {
     brew test "$formula"
 }
 
-brew install --build-bottle "$formula"
+build_args=(--build-bottle)
+case "$BOTTLE_TAG" in
+    sequoia|tahoe)
+        # Intel Homebrew no longer publishes the full Rust dependency tree.
+        # The build image already has a native Rust keg. Refuse to skip any
+        # new dependency or to use an unavailable toolchain.
+        [[ "$(brew deps --direct --include-build "$formula")" == rust ]]
+        rust_bin="$(brew --prefix rust)/bin"
+        "$rust_bin/cargo" --version
+        "$rust_bin/rustc" --version --verbose | grep -Fx 'host: x86_64-apple-darwin'
+        build_args+=(--ignore-dependencies)
+        ;;
+esac
+brew install "${build_args[@]}" "$formula"
 check_installation
 brew bottle --json --no-rebuild \
     --root-url "https://github.com/tenfyzhong/cntrace/releases/download/$RELEASE_TAG" "$formula"

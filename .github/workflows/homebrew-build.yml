@@ -6,9 +6,6 @@ on:
       tag:
         required: true
         type: string
-      revision:
-        required: true
-        type: string
     outputs:
       source-sha256:
         value: ${{ jobs.prepare.outputs.source-sha256 }}
@@ -26,14 +23,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.revision }}
           persist-credentials: false
       - name: Download and checksum the tagged source
         id: formula
         env:
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          python3 scripts/package.py check-version --version "$RELEASE_TAG"
           source_archive="$RUNNER_TEMP/cntrace-source.tar.gz"
           curl --fail --silent --show-error --location --retry 3 \
             --output "$source_archive" \
@@ -74,7 +69,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.revision }}
           persist-credentials: false
       - uses: Homebrew/actions/setup-homebrew@1f8e202ffddf94def7f42f6fa3a482e821489f9c # 2026.07.10.1
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7

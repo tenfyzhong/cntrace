@@ -36,7 +36,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify the stable release and its uploaded bottles
@@ -44,11 +43,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$GITHUB_REPOSITORY" = tenfyzhong/cntrace
-          python3 scripts/package.py check-version --version "$RELEASE_TAG"
+          [[ "$RELEASE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+          fi
           git fetch --no-tags origin main:refs/remotes/origin/main
           revision=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
-          test "$revision" = "$(git rev-parse HEAD)"
           git merge-base --is-ancestor "$revision" refs/remotes/origin/main
+          git restore --source="$revision" -- Cargo.toml
+          python3 scripts/package.py check-version --version "$RELEASE_TAG"
           published_tag=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --json tagName,isDraft,isPrerelease --jq 'select(.isDraft == false and .isPrerelease == false) | .tagName')
           test "$published_tag" = "$RELEASE_TAG"

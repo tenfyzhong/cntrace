@@ -6,6 +6,10 @@ on:
   push:
     branches: [main]
   workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -38,6 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
       - name: Install native stable Rust
         run: rustup toolchain install stable-${{ matrix.target }} --profile minimal --no-self-update
@@ -55,6 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
       - name: Install stable Rust with Clippy and rustfmt
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update

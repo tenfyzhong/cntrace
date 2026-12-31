@@ -76,6 +76,12 @@ class ReleasePackageTest(unittest.TestCase):
             with self.subTest(checksum=checksum), self.assertRaises(ValueError):
                 package.render_formula("0.1.0", checksum)
 
+    def test_intel_bottle_uses_installed_rust_without_changing_source_install_requirements(self):
+        result = package.render_formula("0.1.0", "a" * 64)
+        self.assertIn('depends_on "rust" => :build', result)
+        self.assertIn('ENV.prepend_path "PATH", Formula["rust"].opt_bin', result)
+        self.assertLess(result.index('ENV.prepend_path'), result.index('system "cargo"'))
+
 
 class ReleaseManifestTest(unittest.TestCase):
     def setUp(self):

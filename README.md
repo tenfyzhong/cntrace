@@ -164,6 +164,15 @@ and enables auto-merge after tap checks. Configure the repository secret
 Contents and Pull requests read/write access. To retry a tap update, run
 the **Publish to Homebrew** workflow with the existing release tag.
 
+If packaging fails before publication, fix the packaging workflow on main,
+then dispatch **Release** from main with the existing tag. The workflow checks
+that the tag belongs to main history and tests and compiles the original
+revision. Homebrew builds from the tagged source archive. Only packaging
+instructions come from the updated workflow. Intel Mac runners use their
+installed native Rust keg because Homebrew no longer ships all Rust build
+dependencies for Intel. The job checks that Rust is the sole dependency,
+verifies the compiler host and tests both the build and the poured bottle.
+
 cntrace is distributed under the [MIT license](LICENSE). See
 [third-party licenses and attribution](THIRD_PARTY.md) for the embedded
 databases, Trippy and other dependencies.
