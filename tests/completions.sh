@@ -135,7 +135,10 @@ def main():
             raise RuntimeError(f"Required shell is missing: {name}")
 
     with tempfile.TemporaryDirectory(prefix="cntrace-completions-") as temporary:
-        directory = Path(temporary)
+        # compaudit checks the parent of each fpath entry too. Keep both
+        # levels private even when the system temp directory is shared.
+        directory = Path(temporary) / "shells"
+        directory.mkdir(mode=0o700)
         (directory / "_cntrace").symlink_to(completion_zsh)
         (directory / "local-asn.mmdb").touch()
         for command, expected in CASES:
