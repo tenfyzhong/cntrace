@@ -6,6 +6,34 @@ Trace one IP address or domain from your computer. See the responding networks,
 which hops contributed to the route classification, and how often probes reached
 the destination. The Rust CLI runs on Linux, macOS and Windows (x86-64 and ARM64).
 
+## Ask an agent to install and test cntrace
+
+Copy this prompt into an agent that can run commands on your computer.
+Replace `example.com` with one IP address or domain you want to test.
+
+```text
+Install cntrace on this computer and test the route to example.com.
+
+1. Check the OS, CPU architecture and any existing cntrace installation.
+   On macOS or Linux with Homebrew, run brew install tenfyzhong/tap/cntrace
+   if needed. Use the matching bottle when available.
+2. Without Homebrew, download the matching Linux, macOS or Windows archive
+   for x86_64 or arm64 and SHA256SUMS from the same stable release at
+   https://github.com/tenfyzhong/cntrace/releases/latest. Verify the archive's
+   SHA-256 before extracting it. Stop on a mismatch. Install the executable
+   in a user-owned bin directory and use its full path if needed.
+3. Run cntrace --version and cntrace --doctor. Report the version, interface
+   and readiness. Keep VPN, proxy, firewall and routing settings unchanged.
+   If permissions or a direct route are missing, explain what blocked the test.
+4. Run cntrace --report --json example.com locally. If the destination never
+   responds to ICMP, try cntrace --tcp --port 443 --json example.com once.
+5. In my language, summarize the actual measurements for each protocol.
+   Include the AS path, carrier evidence, arrival rate, average RTT, P95,
+   jitter and loss. Treat CN2 GIA/GT as estimates. Distinguish unanswered
+   intermediate hops from destination loss. Do not infer the reverse path.
+   If a step fails, report the error and leave unavailable results unknown.
+```
+
 ## Install
 
 ```sh
@@ -24,6 +52,22 @@ archives target glibc. Windows archives include `cntrace.exe`.
 | macOS | Use a regular terminal with an active Wi-Fi or Ethernet interface. |
 | Linux | Install `iproute2`. Probes require `CAP_NET_RAW` or root. For a one-off trace, use `sudo cntrace example.com` with a trusted installation. |
 | Windows | Run an elevated terminal. Local firewall policy can affect ICMP replies. |
+
+### Shell completions
+
+Homebrew installs Bash, Zsh and Fish completions with the executable. Open a
+new shell and type `cntrace --rep` followed by Tab to complete `--report`.
+For language choices, try `cntrace --lang zh-` followed by Tab.
+
+If your shell does not already load Homebrew completions, use the corresponding
+setup below. For a manual install, use the files in the archive's
+`completions/` directory.
+
+| Shell | Homebrew setup | Manual install |
+| --- | --- | --- |
+| Bash | Source `"$(brew --prefix)/etc/bash_completion.d/cntrace"` in your Bash profile. | Source `cntrace.bash` from its extracted location. |
+| Zsh | Add `fpath=("$(brew --prefix)/share/zsh/site-functions" $fpath)` before `autoload -Uz compinit && compinit`. | Copy `_cntrace` into a directory on `$fpath` before running `compinit`. |
+| Fish | Include Homebrew's `share` directory in `XDG_DATA_DIRS` or source `"$(brew --prefix)/share/fish/vendor_completions.d/cntrace.fish"`. | Copy `cntrace.fish` into `~/.config/fish/completions/`. |
 
 ## Trace a path
 
@@ -137,6 +181,10 @@ make package
 ```
 
 The release executable is in `target/release`. Archives go to `dist`.
+After a CLI change, regenerate all three scripts with
+`cargo run --locked --example generate_completions`. The Rust tests compare
+each file with the command definition. Run `bash tests/completions.sh` with
+Bash, Zsh, Fish and Python 3 installed to exercise real shell completions.
 Run the [vendored tracer tests](vendor/trippy-core/VENDOR.md) separately.
 On Linux, CI uses `sudo bash tests/egress.sh` with a debug build, iproute2,
 dnsmasq and tcpdump. It checks dual-stack packet captures inside isolated

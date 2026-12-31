@@ -4,10 +4,18 @@ import json
 from pathlib import Path
 import tarfile
 import tempfile
+import textwrap
 import unittest
 import zipfile
 
 import package
+
+
+SHELL_FILES = {
+    "completions/cntrace.bash": ("bash_completion", "cntrace"),
+    "completions/_cntrace": ("zsh_completion", "_cntrace"),
+    "completions/cntrace.fish": ("fish_completion", "cntrace.fish"),
+}
 
 
 class ReleasePackageTest(unittest.TestCase):
@@ -19,6 +27,9 @@ class ReleasePackageTest(unittest.TestCase):
         self.output.mkdir()
         for name in package.DOCUMENTS:
             (self.root / name).write_text(f"Contents of {name}\n", encoding="utf-8")
+        (self.root / "completions").mkdir()
+        for name in SHELL_FILES:
+            (self.root / name).write_text(f"# {name}\n  echo '${{value}}'\n", encoding="utf-8")
         self.binary = self.root / "compiled-binary"
         self.binary.write_bytes(b"fake compiled binary")
 
@@ -35,7 +46,9 @@ class ReleasePackageTest(unittest.TestCase):
         self.assertEqual(result.read_bytes(), before)
         self.assertTrue(gzip.decompress(before))
         with tarfile.open(result, "r:gz") as archive:
-            self.assertEqual(archive.getnames(), ["cntrace", *package.DOCUMENTS])
+            self.assertEqual(archive.getnames(), ["cntrace", *package.DOCUMENTS, *SHELL_FILES])
+            for name in SHELL_FILES:
+                self.assertEqual(archive.extractfile(name).read(), (self.root / name).read_bytes())
             self.assertEqual(archive.getmember("cntrace").mode, 0o755)
             self.assertEqual(archive.extractfile("cntrace").read(), self.binary.read_bytes())
 
@@ -45,7 +58,9 @@ class ReleasePackageTest(unittest.TestCase):
         )
         self.assertEqual(result.name, "cntrace-0.1.0-windows-arm64.zip")
         with zipfile.ZipFile(result) as archive:
-            self.assertEqual(archive.namelist(), ["cntrace.exe", *package.DOCUMENTS])
+            self.assertEqual(archive.namelist(), ["cntrace.exe", *package.DOCUMENTS, *SHELL_FILES])
+            for name in SHELL_FILES:
+                self.assertEqual(archive.read(name), (self.root / name).read_bytes())
             self.assertEqual(archive.read("cntrace.exe"), self.binary.read_bytes())
 
     def test_version_must_equal_cargo_manifest(self):
@@ -75,6 +90,20 @@ class ReleasePackageTest(unittest.TestCase):
         for checksum in ("a" * 63, "z" * 64, "0\"\n#"):
             with self.subTest(checksum=checksum), self.assertRaises(ValueError):
                 package.render_formula("0.1.0", checksum)
+
+    def test_formula_installs_the_exact_generated_completions(self):
+        result = package.render_formula("0.1.0", "a" * 64, completion_root=self.root)
+        for name, (directory, filename) in SHELL_FILES.items():
+            marker = f"CNTRACE_{directory.split('_')[0].upper()}"
+            start = f"""({directory}/"{filename}").write <<~'{marker}'\n"""
+            self.assertIn(start, result)
+            content = result.split(start, 1)[1].split(f"    {marker}\n", 1)[0]
+            self.assertEqual(textwrap.dedent(content), (self.root / name).read_text(encoding="utf-8"))
+        for name in SHELL_FILES:
+            (self.root / name).write_text("    CNTRACE_BASH\n    CNTRACE_ZSH\n    CNTRACE_FISH\n")
+            with self.assertRaises(ValueError):
+                package.render_formula("0.1.0", "a" * 64, completion_root=self.root)
+            (self.root / name).write_text("restored\n")
 
     def test_intel_bottle_uses_installed_rust_without_changing_source_install_requirements(self):
         result = package.render_formula("0.1.0", "a" * 64)

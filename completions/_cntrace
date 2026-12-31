@@ -1,0 +1,63 @@
+#compdef cntrace
+
+autoload -U is-at-least
+
+_cntrace() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'-p+[Set the TCP or UDP destination port (1–65535).]:PORT:_default' \
+'--port=[Set the TCP or UDP destination port (1–65535).]:PORT:_default' \
+'-q+[Set the number of rounds (1–1000, default\: 3 for a trace or 20 for a report).]:COUNT:_default' \
+'--queries=[Set the number of rounds (1–1000, default\: 3 for a trace or 20 for a report).]:COUNT:_default' \
+'-m+[Set the maximum hop count (1–254, default\: 30).]:HOPS:_default' \
+'--max-hops=[Set the maximum hop count (1–254, default\: 30).]:HOPS:_default' \
+'--timeout=[Set the probe timeout in milliseconds (1–60000, default\: 1000).]:MS:_default' \
+'-i+[Use the specified non-tunnel network interface.]:INTERFACE:_default' \
+'--interface=[Use the specified non-tunnel network interface.]:INTERFACE:_default' \
+'--dns=[Resolve names through the specified DNS server IP.]:IP:_default' \
+'--asn-db=[Use a custom offline ASN database.]:PATH:_files' \
+'--country-db=[Use a custom offline country or region database.]:PATH:_files' \
+'--lang=[Override language detection (auto, en, zh-CN, zh-TW). The default is auto.]:LANGUAGE:(auto en zh-CN zh-TW)' \
+'-4[Use IPv4.]' \
+'--ipv4[Use IPv4.]' \
+'-6[Use IPv6.]' \
+'--ipv6[Use IPv6.]' \
+'-T[Use TCP probes.]' \
+'--tcp[Use TCP probes.]' \
+'-U[Use UDP probes.]' \
+'--udp[Use UDP probes.]' \
+'-r[Show a multi-round route quality report.]' \
+'--report[Show a multi-round route quality report.]' \
+'-j[Write language-independent JSON.]' \
+'--json[Write language-independent JSON.]' \
+'--no-color[Disable terminal colors.]' \
+'--doctor[Check permissions, interface, routes, and DNS configuration.]' \
+'-h[Print help.]' \
+'--help[Print help.]' \
+'-V[Print version.]' \
+'--version[Print version.]' \
+'::target -- Destination IP address or domain name.:_hosts' \
+&& ret=0
+}
+
+(( $+functions[_cntrace_commands] )) ||
+_cntrace_commands() {
+    local commands; commands=()
+    _describe -t commands 'cntrace commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_cntrace" ]; then
+    _cntrace "$@"
+else
+    compdef _cntrace cntrace
+fi
