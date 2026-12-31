@@ -1,0 +1,124 @@
+name: Publish to Homebrew
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      HOMEBREW_TAP_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable cntrace release tag (X.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cntrace-homebrew-tap
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Update tenfyzhong/tap/cntrace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      TAP_NAME: tenfyzhong/tap
+      TAP_REPO: tenfyzhong/homebrew-tap
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the stable release and its uploaded bottles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REPOSITORY" = tenfyzhong/cntrace
+          python3 scripts/package.py check-version --version "$RELEASE_TAG"
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          revision=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          test "$revision" = "$(git rev-parse HEAD)"
+          git merge-base --is-ancestor "$revision" refs/remotes/origin/main
+          published_tag=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,isPrerelease --jq 'select(.isDraft == false and .isPrerelease == false) | .tagName')
+          test "$published_tag" = "$RELEASE_TAG"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir bottles \
+            --pattern 'cntrace-*.bottle.tar.gz' --pattern cntrace-bottles.json
+          source_sha=$(python3 scripts/package.py unpack-bottles --version "$RELEASE_TAG" \
+            --revision "$revision" --directory bottles --output bottles/metadata)
+          python3 scripts/package.py formula --version "$RELEASE_TAG" \
+            --source-sha256 "$source_sha" --output cntrace.rb
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tenfyzhong/homebrew-tap
+          ref: main
+          path: tap
+          persist-credentials: false
+      - uses: Homebrew/actions/setup-homebrew@1f8e202ffddf94def7f42f6fa3a482e821489f9c # 2026.07.10.1
+      - name: Merge native bottle metadata into the formula
+        id: formula
+        run: |
+          brew tap "$TAP_NAME"
+          brew trust "$TAP_NAME"
+          tap_formula="$(brew --repository "$TAP_NAME")/Formula/cntrace.rb"
+          if [[ -f "$tap_formula" ]]; then
+            current=$(brew info --json=v2 "$TAP_NAME/cntrace" | jq -er '.formulae[0].versions.stable')
+            if [[ "$current" != "$RELEASE_TAG" && \
+                  "$(printf '%s\n' "$current" "$RELEASE_TAG" | sort --version-sort | tail -n 1)" == "$current" ]]; then
+              printf 'Tap is already on a newer release (%s).\n' "$current"
+              exit 0
+            fi
+          fi
+          cp cntrace.rb "$tap_formula"
+          brew bottle --merge --write --no-commit bottles/metadata/*.bottle.json
+          ruby -c "$tap_formula"
+          cp "$tap_formula" tap/Formula/cntrace.rb
+          git -C tap add --intent-to-add Formula/cntrace.rb
+          if ! git -C tap diff --quiet -- Formula/cntrace.rb; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check tap credentials
+        if: steps.formula.outputs.changed == 'true'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "$TAP_TOKEN" ]]; then
+            echo '::error::Set HOMEBREW_TAP_TOKEN for this repository and retry the Homebrew workflow.'
+            exit 1
+          fi
+      - name: Open or refresh the signed-off tap pull request
+        id: tap-pr
+        if: steps.formula.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
+        with:
+          path: tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          base: main
+          branch: automation/cntrace-${{ inputs.tag }}
+          add-paths: Formula/cntrace.rb
+          signoff: true
+          delete-branch: true
+          commit-message: Update cntrace to ${{ inputs.tag }}
+          title: Update cntrace to ${{ inputs.tag }}
+          body: |
+            Install [cntrace ${{ inputs.tag }}](https://github.com/tenfyzhong/cntrace/releases/tag/${{ inputs.tag }}).
+
+            The release workflow built and verified native Homebrew bottles for all seven supported platforms.
+      - name: Enable auto-merge after the tap checks pass
+        if: steps.tap-pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          PR_NUMBER: ${{ steps.tap-pr.outputs.pull-request-number }}
+          SHA: ${{ steps.tap-pr.outputs.pull-request-head-sha }}
+        run: |
+          gh pr merge "$PR_NUMBER" --repo "$TAP_REPO" --auto --squash --match-head-commit "$SHA"
