@@ -12,9 +12,9 @@ use cntrace::{
     dns,
     geo::Database,
     i18n::Lang,
-    model::Report,
+    model::{Report, Trace},
     probe::{self, Probes},
-    quality, route,
+    quality, render, route,
 };
 use serde_json::json;
 
@@ -77,34 +77,46 @@ fn run(args: &Args, lang: Lang) -> Result<bool> {
     let database = Database::open(args.asn_db.as_deref(), args.country_db.as_deref())
         .context("database_error")?;
     let probes = Probes::new(args);
-    let rounds = probes
-        .run(args, &link, destination, &database)
-        .context("probe_error")?;
-    let report = Report {
+    let trace = Trace {
         target: host.to_string(),
         destination,
-        interface: link.name,
+        interface: link.name.clone(),
         source: link.source,
         protocol: format!("{:?}", probes.protocol).to_ascii_uppercase(),
         port: probes.port,
         dns,
-        quality: quality::summarize(&rounds),
-        verdict: route::classify(&rounds),
-        rounds,
     };
     let color =
         io::stdout().is_terminal() && !args.no_color && std::env::var_os("NO_COLOR").is_none();
     let mut stdout = io::stdout().lock();
+    let mut live =
+        (!args.json && !args.report).then(|| render::Live::new(&trace, lang, color, args.queries));
+    if let Some(live) = &live {
+        live.start(&mut stdout)?;
+    }
+    let rounds = probes
+        .run(args, &link, destination, &database, |round, sample| {
+            if let Some(live) = &mut live {
+                live.hop(&mut stdout, round, sample)?;
+            }
+            Ok(())
+        })
+        .context("probe_error")?;
+    let report = Report {
+        trace,
+        quality: quality::summarize(&rounds),
+        verdict: route::classify(&rounds),
+        rounds,
+    };
     if args.json {
         serde_json::to_writer(&mut stdout, &report)?;
         writeln!(stdout)?;
+    } else if args.report {
+        write!(stdout, "{}", render::detailed_report(&report, lang, color))?;
     } else {
-        write!(
-            stdout,
-            "{}",
-            cntrace::render::table(&report, lang, args.report, color)
-        )?;
+        write!(stdout, "{}", render::summary(&report, lang, false, color))?;
     }
+    stdout.flush()?;
     Ok(report.quality.valid_rounds > 0)
 }
 

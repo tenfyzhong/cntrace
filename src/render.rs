@@ -1,36 +1,103 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::io;
 use std::net::IpAddr;
 
 use unicode_width::UnicodeWidthStr;
 
 use crate::i18n::Lang;
-use crate::model::{Report, Sample};
+use crate::model::{Report, Sample, Trace};
 use crate::quality::Hop;
 
 const NO_VALUE: &str = "—";
-const QUICK_SAMPLE_LIMIT: usize = 8;
+const EVIDENCE_HOP_LIMIT: usize = 8;
 const EVIDENCE_ROUND_LIMIT: usize = 3;
 
-pub fn table(report: &Report, lang: Lang, detailed: bool, color: bool) -> String {
+pub struct Live {
+    lang: Lang,
+    rounds: usize,
+    current: usize,
+    intro: String,
+    heading: String,
+    widths: [usize; 6],
+}
+
+impl Live {
+    pub fn new(trace: &Trace, lang: Lang, color: bool, rounds: usize) -> Self {
+        // Streaming rows cannot depend on the widths of future replies.
+        let ip_width = if trace.destination.is_ipv4() { 15 } else { 39 };
+        let columns =
+            ["hop", "IP", "ASN", "country", "rtt", "network"].map(|key| lang.text(key).to_owned());
+        let mut widths = [3, ip_width, 12, 2, 8, 0];
+        for (width, cell) in widths.iter_mut().zip(&columns) {
+            *width = (*width).max(cell.width());
+        }
+        let mut heading = String::new();
+        write_row(&mut heading, &columns, &widths, 4..5, color);
+        Self {
+            lang,
+            rounds,
+            current: 0,
+            intro: header(trace, lang),
+            heading,
+            widths,
+        }
+    }
+
+    pub fn start(&self, out: &mut impl io::Write) -> io::Result<()> {
+        out.write_all(self.intro.as_bytes())?;
+        out.flush()
+    }
+
+    pub fn hop(
+        &mut self,
+        out: &mut impl io::Write,
+        round: usize,
+        sample: &Sample,
+    ) -> io::Result<()> {
+        let mut text = String::new();
+        if self.current != round {
+            self.current = round;
+            if self.rounds > 1 {
+                if round > 1 {
+                    text.push('\n');
+                }
+                let _ = writeln!(text, "{} {round}/{}", self.lang.text("round"), self.rounds);
+            }
+            text.push_str(&self.heading);
+        }
+        let [ip, asn, network, country] = responder(&[sample], self.lang);
+        let rtt = match sample.status.as_str() {
+            "timeout" => "*".to_owned(),
+            "failed" => "!".to_owned(),
+            _ => timing(sample.rtt_ms),
+        };
+        let cells = [sample.ttl.to_string(), ip, asn, country, rtt, network];
+        write_row(&mut text, &cells, &self.widths, 4..5, false);
+        out.write_all(text.as_bytes())?;
+        out.flush()
+    }
+}
+
+fn header(trace: &Trace, lang: Lang) -> String {
     let mut out = String::new();
-    let protocol = match report.port {
-        Some(port) => format!("{}/{port}", clean(&report.protocol)),
-        None => clean(&report.protocol),
+    let protocol = match trace.port {
+        Some(port) => format!("{}/{port}", clean(&trace.protocol)),
+        None => clean(&trace.protocol),
     };
-    let family = if report.destination.is_ipv4() {
+    let family = if trace.destination.is_ipv4() {
         "IPv4"
     } else {
         "IPv6"
     };
-    let target = clean(&report.target);
-    if target == report.destination.to_string() {
+    let target = clean(&trace.target);
+    if target == trace.destination.to_string() {
         let _ = writeln!(out, "cntrace  {target}  {protocol}  {family}");
     } else {
         let _ = writeln!(
             out,
             "cntrace  {target} ({})  {protocol}  {family}",
-            report.destination
+            trace.destination
         );
     }
 
@@ -38,27 +105,38 @@ pub fn table(report: &Report, lang: Lang, detailed: bool, color: bool) -> String
         out,
         "{}: {}    {}: {}    {}",
         lang.text("interface"),
-        clean(&report.interface),
+        clean(&trace.interface),
         lang.text("source"),
-        report.source,
+        trace.source,
         lang.text("direct"),
     );
-    if let Some(dns) = report.dns {
+    if let Some(dns) = trace.dns {
         let _ = write!(out, "    {}: {dns}", lang.text("dns"));
     }
     out.push_str("\n\n");
 
+    out
+}
+
+pub fn detailed_report(report: &Report, lang: Lang, color: bool) -> String {
+    let mut out = header(&report.trace, lang);
     let mut samples = BTreeMap::<u8, Vec<&Sample>>::new();
     for sample in report.rounds.iter().flatten() {
         samples.entry(sample.ttl).or_default().push(sample);
     }
 
-    let mut rows = vec![headers(lang, detailed)];
+    let mut rows = vec![report_headers(lang)];
     for hop in &report.quality.hops {
         let observed = samples.get(&hop.ttl).map_or(&[][..], Vec::as_slice);
-        rows.extend(hop_rows(hop, observed, lang, detailed));
+        rows.extend(hop_rows(hop, observed, lang));
     }
     write_table(&mut out, &rows, color);
+    out.push_str(&summary(report, lang, true, color));
+    out
+}
+
+pub fn summary(report: &Report, lang: Lang, detailed: bool, color: bool) -> String {
+    let mut out = String::new();
 
     if let Some(path) = observed_path(&report.rounds, lang) {
         let _ = writeln!(out, "\n{} {path}", lang.text("path"));
@@ -111,23 +189,20 @@ pub fn table(report: &Report, lang: Lang, detailed: bool, color: bool) -> String
     out
 }
 
-fn headers(lang: Lang, detailed: bool) -> Vec<String> {
-    let mut headers: Vec<String> = ["hop", "IP", "ASN", "network", "country"]
-        .iter()
-        .map(|key| lang.text(key).to_owned())
-        .collect();
-    if detailed {
-        headers.extend(["sent", "received", "failed", "loss"].map(|key| lang.text(key).to_owned()));
-        headers.extend(
-            ["min", "avg", "max", "p95", "jitter"].map(|key| format!("{} (ms)", lang.text(key))),
-        );
-    } else {
-        headers.push(lang.text("rtt").to_owned());
-    }
+fn report_headers(lang: Lang) -> Vec<String> {
+    let mut headers: Vec<String> = [
+        "hop", "IP", "ASN", "network", "country", "sent", "received", "failed", "loss",
+    ]
+    .iter()
+    .map(|key| lang.text(key).to_owned())
+    .collect();
+    headers.extend(
+        ["min", "avg", "max", "p95", "jitter"].map(|key| format!("{} (ms)", lang.text(key))),
+    );
     headers
 }
 
-fn hop_rows(hop: &Hop, samples: &[&Sample], lang: Lang, detailed: bool) -> Vec<Vec<String>> {
+fn hop_rows(hop: &Hop, samples: &[&Sample], lang: Lang) -> Vec<Vec<String>> {
     let mut responders = BTreeMap::<IpAddr, Vec<&Sample>>::new();
     let mut missing = Vec::new();
     for &sample in samples {
@@ -137,17 +212,14 @@ fn hop_rows(hop: &Hop, samples: &[&Sample], lang: Lang, detailed: bool) -> Vec<V
         }
     }
 
-    let mut groups: Vec<_> = responders
-        .into_iter()
-        .map(|(ip, replies)| (Some(ip), replies))
-        .collect();
+    let mut groups: Vec<_> = responders.into_values().collect();
     if !missing.is_empty() || groups.is_empty() {
-        groups.push((None, missing));
+        groups.push(missing);
     }
     groups
         .into_iter()
         .enumerate()
-        .map(|(index, (ip, replies))| {
+        .map(|(index, replies)| {
             let first = index == 0;
             let hop_cell = if first {
                 hop.ttl.to_string()
@@ -155,54 +227,54 @@ fn hop_rows(hop: &Hop, samples: &[&Sample], lang: Lang, detailed: bool) -> Vec<V
                 String::new()
             };
             let mut cells = vec![hop_cell];
-            match (ip, replies.first()) {
-                (Some(ip), Some(sample)) => cells.extend([
-                    ip.to_string(),
-                    sample
-                        .geo
-                        .asn
-                        .map_or_else(|| NO_VALUE.to_owned(), |asn| format!("AS{asn}")),
-                    network_name(sample, lang),
-                    sample
-                        .geo
-                        .country
-                        .as_deref()
-                        .map_or_else(|| NO_VALUE.to_owned(), clean),
-                ]),
-                _ => {
-                    let failed = !replies.is_empty()
-                        && replies.iter().all(|sample| sample.status == "failed");
-                    cells.extend([
-                        if failed { "!" } else { "*" }.to_owned(),
-                        NO_VALUE.to_owned(),
-                        lang.text(if failed { "probe_error" } else { "no_response" })
-                            .to_owned(),
-                        NO_VALUE.to_owned(),
-                    ]);
-                }
-            }
-            if detailed {
-                if first {
-                    cells.extend([
-                        hop.sent.to_string(),
-                        hop.received.to_string(),
-                        hop.failed.to_string(),
-                        percent(hop.loss_percent),
-                        timing(hop.timing.min_ms),
-                        timing(hop.timing.avg_ms),
-                        timing(hop.timing.max_ms),
-                        timing(hop.timing.p95_ms),
-                        timing(hop.timing.jitter_ms),
-                    ]);
-                } else {
-                    cells.resize_with(14, String::new);
-                }
+            cells.extend(responder(&replies, lang));
+            if first {
+                cells.extend([
+                    hop.sent.to_string(),
+                    hop.received.to_string(),
+                    hop.failed.to_string(),
+                    percent(hop.loss_percent),
+                    timing(hop.timing.min_ms),
+                    timing(hop.timing.avg_ms),
+                    timing(hop.timing.max_ms),
+                    timing(hop.timing.p95_ms),
+                    timing(hop.timing.jitter_ms),
+                ]);
             } else {
-                cells.push(quick_timings(&replies));
+                cells.resize_with(14, String::new);
             }
             cells
         })
         .collect()
+}
+
+fn responder(replies: &[&Sample], lang: Lang) -> [String; 4] {
+    match replies.first().and_then(|s| s.ip.map(|ip| (ip, s))) {
+        Some((ip, sample)) => [
+            ip.to_string(),
+            sample
+                .geo
+                .asn
+                .map_or_else(|| NO_VALUE.to_owned(), |asn| format!("AS{asn}")),
+            network_name(sample, lang),
+            sample
+                .geo
+                .country
+                .as_deref()
+                .map_or_else(|| NO_VALUE.to_owned(), clean),
+        ],
+        _ => {
+            let failed =
+                !replies.is_empty() && replies.iter().all(|sample| sample.status == "failed");
+            [
+                if failed { "!" } else { "*" }.to_owned(),
+                NO_VALUE.to_owned(),
+                lang.text(if failed { "probe_error" } else { "no_response" })
+                    .to_owned(),
+                NO_VALUE.to_owned(),
+            ]
+        }
+    }
 }
 
 fn network_name(sample: &Sample, lang: Lang) -> String {
@@ -216,23 +288,6 @@ fn network_name(sample: &Sample, lang: Lang) -> String {
         lang.text(&sample.geo.network)
     };
     clean(name)
-}
-
-fn quick_timings(replies: &[&Sample]) -> String {
-    let mut times = replies
-        .iter()
-        .take(QUICK_SAMPLE_LIMIT)
-        .map(|sample| match sample.status.as_str() {
-            "timeout" => "*".to_owned(),
-            "failed" => "!".to_owned(),
-            _ => timing(sample.rtt_ms),
-        })
-        .collect::<Vec<_>>()
-        .join("  ");
-    if replies.len() > QUICK_SAMPLE_LIMIT {
-        let _ = write!(times, "  … (+{})", replies.len() - QUICK_SAMPLE_LIMIT);
-    }
-    times
 }
 
 fn timing(value: Option<f64>) -> String {
@@ -306,12 +361,12 @@ fn evidence_positions(positions: &[(usize, u8)], lang: Lang) -> String {
         .map(|(round, ttls)| {
             let mut hops = ttls
                 .iter()
-                .take(QUICK_SAMPLE_LIMIT)
+                .take(EVIDENCE_HOP_LIMIT)
                 .map(u8::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
-            if ttls.len() > QUICK_SAMPLE_LIMIT {
-                let _ = write!(hops, ", … (+{})", ttls.len() - QUICK_SAMPLE_LIMIT);
+            if ttls.len() > EVIDENCE_HOP_LIMIT {
+                let _ = write!(hops, ", … (+{})", ttls.len() - EVIDENCE_HOP_LIMIT);
             }
             format!(
                 "{} {round} [{} {hops}]",
@@ -334,24 +389,34 @@ fn write_table(out: &mut String, rows: &[Vec<String>], color: bool) {
         }
     }
     for (index, row) in rows.iter().enumerate() {
-        let mut line = String::new();
-        for (column, (cell, width)) in row.iter().zip(&widths).enumerate() {
-            let padding = width - cell.width();
-            if column != 0 {
-                line.push_str("  ");
-            }
-            let right = column == 0 || column >= 5;
-            if right {
-                line.extend(std::iter::repeat_n(' ', padding));
-            }
-            line.push_str(cell);
-            if !right {
-                line.extend(std::iter::repeat_n(' ', padding));
-            }
-        }
-        paint(out, line.trim_end(), "1", color && index == 0);
-        out.push('\n');
+        write_row(out, row, &widths, 5..row.len(), color && index == 0);
     }
+}
+
+fn write_row(
+    out: &mut String,
+    row: &[String],
+    widths: &[usize],
+    numeric: std::ops::Range<usize>,
+    bold: bool,
+) {
+    let mut line = String::new();
+    for (column, (cell, width)) in row.iter().zip(widths).enumerate() {
+        let padding = width.saturating_sub(cell.width());
+        if column != 0 {
+            line.push_str("  ");
+        }
+        let right = column == 0 || numeric.contains(&column);
+        if right {
+            line.extend(std::iter::repeat_n(' ', padding));
+        }
+        line.push_str(cell);
+        if !right {
+            line.extend(std::iter::repeat_n(' ', padding));
+        }
+    }
+    paint(out, line.trim_end(), "1", bold);
+    out.push('\n');
 }
 
 fn paint(out: &mut String, text: &str, style: &str, color: bool) {
@@ -394,16 +459,68 @@ mod tests {
         let quality = quality::summarize(&rounds);
         let verdict = route::classify(&rounds);
         Report {
-            target: "example.com".to_owned(),
-            destination: "2001:db8::9".parse().unwrap(),
-            interface: "en0".to_owned(),
-            source: "2001:db8::1".parse().unwrap(),
-            protocol: "TCP".to_owned(),
-            port: Some(443),
-            dns: None,
+            trace: Trace {
+                target: "example.com".to_owned(),
+                destination: "2001:db8::9".parse().unwrap(),
+                interface: "en0".to_owned(),
+                source: "2001:db8::1".parse().unwrap(),
+                protocol: "TCP".to_owned(),
+                port: Some(443),
+                dns: None,
+            },
             rounds,
             verdict,
             quality,
+        }
+    }
+
+    fn quick(report: &Report, lang: Lang, color: bool) -> String {
+        let mut out = Vec::new();
+        let mut live = Live::new(&report.trace, lang, color, report.rounds.len());
+        live.start(&mut out).unwrap();
+        for (index, round) in report.rounds.iter().enumerate() {
+            for sample in round {
+                live.hop(&mut out, index + 1, sample).unwrap();
+            }
+        }
+        String::from_utf8(out).unwrap() + &summary(report, lang, false, color)
+    }
+
+    #[test]
+    fn flushes_each_hop_before_the_next_one_and_only_summarizes_once() {
+        let report = report(vec![
+            vec![
+                sample(1, "192.0.2.1", 1.0, "ct163"),
+                sample(2, "192.0.2.2", 2.5, "cn2"),
+            ],
+            vec![sample(1, "192.0.2.3", 3.0, "ct163")],
+        ]);
+        let lang = Lang::English;
+        let mut out = std::io::BufWriter::new(Vec::new());
+        let mut live = Live::new(&report.trace, lang, false, report.rounds.len());
+        live.start(&mut out).unwrap();
+        assert!(out.get_ref().starts_with(b"cntrace"));
+        for (index, round) in report.rounds.iter().enumerate() {
+            for sample in round {
+                live.hop(&mut out, index + 1, sample).unwrap();
+                let visible = std::str::from_utf8(out.get_ref()).unwrap();
+                assert!(
+                    visible
+                        .lines()
+                        .last()
+                        .unwrap()
+                        .contains(&sample.ip.unwrap().to_string())
+                );
+                assert!(!visible.contains("Network path"));
+            }
+        }
+        let mut rendered = String::from_utf8(out.into_inner().unwrap()).unwrap();
+        rendered.push_str(&summary(&report, lang, false, false));
+        assert_eq!(rendered.matches("Network path").count(), 1);
+        assert_eq!(rendered.matches("Round 1/2").count(), 1);
+        assert_eq!(rendered.matches("Round 2/2").count(), 1);
+        for sample in report.rounds.iter().flatten() {
+            assert_eq!(rendered.matches(&sample.ip.unwrap().to_string()).count(), 1);
         }
     }
 
@@ -430,7 +547,7 @@ mod tests {
             ],
         ]);
 
-        let rendered = table(&report, Lang::English, false, false);
+        let rendered = quick(&report, Lang::English, false);
         assert!(rendered.contains("2001:db8::5"));
         assert!(rendered.contains("2001:db8::6"));
         assert!(rendered.lines().any(|line| line.contains("2.50")));
@@ -453,7 +570,7 @@ mod tests {
             target: true,
             ..a.clone()
         };
-        let rendered = table(&report(vec![vec![a], vec![b]]), Lang::English, true, false);
+        let rendered = detailed_report(&report(vec![vec![a], vec![b]]), Lang::English, false);
         assert!(rendered.contains("P95"));
         assert!(rendered.contains("Received"));
         assert!(rendered.contains("15.00"));
@@ -466,19 +583,33 @@ mod tests {
         let mut reply = sample(1, "192.0.2.2", 2.0, "other");
         reply.geo.organization = Some("Example\u{1b}[2J\u{202e}\nNetwork".to_owned());
         let mut report = report(vec![vec![reply]]);
-        report.interface = "en0\u{7}\r".to_owned();
+        report.trace.interface = "en0\u{7}\r".to_owned();
 
-        let uncolored = table(&report, Lang::English, false, false);
+        let uncolored = quick(&report, Lang::English, false);
         assert!(!uncolored.contains(['\x1b', '\x07', '\r', '\u{202e}']));
         assert!(uncolored.contains("Example"));
-        assert!(table(&report, Lang::English, false, true).contains("\x1b["));
+        assert!(quick(&report, Lang::English, true).contains("\x1b["));
+    }
+
+    #[test]
+    fn long_organizations_do_not_move_the_rtt_column() {
+        let mut reply = sample(1, "192.0.2.2", 2.0, "other");
+        reply.geo.organization =
+            Some("A network with a particularly long organization name".into());
+        let report = report(vec![vec![reply, sample(2, "192.0.2.3", 3.0, "cn2")]]);
+        let text = quick(&report, Lang::English, false);
+        let column = |s: &str| {
+            let line = text.lines().find(|line| line.contains(s)).unwrap();
+            line[..line.find(s).unwrap()].width()
+        };
+        assert_eq!(column("2.00"), column("3.00"));
     }
 
     #[test]
     fn aligns_columns_by_terminal_width_in_chinese() {
         let sample = sample(1, "192.0.2.2", 2.0, "cn2");
         let report = report(vec![vec![sample]]);
-        let rendered = table(&report, Lang::TraditionalChinese, false, false);
+        let rendered = quick(&report, Lang::TraditionalChinese, false);
         let header = rendered.lines().find(|line| line.contains("ASN")).unwrap();
         let row = rendered
             .lines()

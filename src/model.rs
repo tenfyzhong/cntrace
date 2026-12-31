@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::net::IpAddr;
 
 #[derive(Debug, Serialize)]
-pub struct Report {
+pub struct Trace {
     pub target: String,
     pub destination: IpAddr,
     pub interface: String,
@@ -11,6 +11,12 @@ pub struct Report {
     pub protocol: String,
     pub port: Option<u16>,
     pub dns: Option<IpAddr>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    #[serde(flatten)]
+    pub trace: Trace,
     pub rounds: Vec<Vec<Sample>>,
     pub quality: crate::quality::Quality,
     pub verdict: crate::route::Verdict,

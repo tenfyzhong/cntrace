@@ -79,7 +79,7 @@ jobs:
       - name: Test the vendored tracer
         run: |
           cargo +stable fetch --locked --manifest-path vendor/trippy-core/Cargo.toml
-          cargo +stable test --locked --offline --manifest-path vendor/trippy-core/Cargo.toml --lib egress
+          cargo +stable test --locked --offline --manifest-path vendor/trippy-core/Cargo.toml --lib -- egress strategy::
       - name: Install shell and isolated network test tools
         run: |
           sudo apt-get update

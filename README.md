@@ -84,6 +84,12 @@ cntrace --json example.com > trace.json
 cntrace --lang zh-TW --help
 ```
 
+Quick traces print and flush each hop in TTL order within each round, even
+when piped. Out-of-order replies wait for earlier hops to reply or time out.
+An unanswered hop shows `*` when the round closes. A local send failure shows
+`!`. The route and quality summary follows the last round. Both `--report`
+and `--json` produce one complete result after tracing finishes.
+
 The default is three ICMP rounds, up to 30 hops per round. Reports (`-r`) use
 20 rounds by default. Set `-q` for 1–1000 rounds, `-m` for 1–254 hops and
 `--timeout` for a timeout in milliseconds (default 1000). Use `-4` or `-6`

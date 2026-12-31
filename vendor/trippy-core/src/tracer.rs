@@ -1,4 +1,4 @@
-// Modified for cntrace to bind probe sockets to network interfaces.
+// Modified for cntrace to bind probe sockets and stream probes in TTL order.
 
 use crate::error::Result;
 use crate::net::egress::Egress;
@@ -129,7 +129,7 @@ impl Tracer {
     /// - [`Tracer::run_with`] - Run the tracer with a custom round handler.
     /// - [`Tracer::spawn`] - Spawn the tracer on a new thread without a custom round handler.
     pub fn run(&self) -> Result<()> {
-        self.inner.run()
+        self.run_with(|_| ())
     }
 
     /// Run the [`Tracer`] with a custom round handler.
@@ -168,7 +168,16 @@ impl Tracer {
     ///
     /// - [`Tracer::run`] - Run the tracer without a custom round handler.
     pub fn run_with<F: Fn(&Round<'_>)>(&self, func: F) -> Result<()> {
-        self.inner.run_with(func)
+        self.inner.run_with(func, |_| Ok(()))
+    }
+
+    /// Deliver each probe status once in send order. Awaited probes are
+    /// delivered only at round completion. Returning an error stops tracing.
+    pub fn run_with_probes(
+        &self,
+        on_probe: impl FnMut(&crate::ProbeStatus) -> Result<()>,
+    ) -> Result<()> {
+        self.inner.run_with(|_| (), on_probe)
     }
 
     /// Spawn the tracer on a new thread.
@@ -538,14 +547,12 @@ mod inner {
         }
 
         #[instrument(skip_all, level = "trace")]
-        pub(super) fn run(&self) -> Result<()> {
-            self.run_internal(|_| ())
-                .map_err(|err| self.handle_error(err))
-        }
-
-        #[instrument(skip_all, level = "trace")]
-        pub(super) fn run_with<F: Fn(&Round<'_>)>(&self, func: F) -> Result<()> {
-            self.run_internal(func)
+        pub(super) fn run_with(
+            &self,
+            func: impl Fn(&Round<'_>),
+            on_probe: impl FnMut(&crate::ProbeStatus) -> Result<()>,
+        ) -> Result<()> {
+            self.run_internal(func, on_probe)
                 .map_err(|err| self.handle_error(err))
         }
 
@@ -655,7 +662,11 @@ mod inner {
         }
 
         #[instrument(skip_all, level = "trace")]
-        fn run_internal<F: Fn(&Round<'_>)>(&self, func: F) -> Result<()> {
+        fn run_internal(
+            &self,
+            func: impl Fn(&Round<'_>),
+            on_probe: impl FnMut(&crate::ProbeStatus) -> Result<()>,
+        ) -> Result<()> {
             // if we are given a source address, validate it otherwise
             // discover it based on the target address and interface.
             let interface = self
@@ -684,8 +695,7 @@ mod inner {
                 self.handler(round);
                 func(round);
             });
-            strategy.run(channel)?;
-            Ok(())
+            strategy.run_with_probes(channel, on_probe)
         }
 
         fn handler(&self, round: &Round<'_>) {

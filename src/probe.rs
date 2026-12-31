@@ -2,7 +2,7 @@ use crate::{cli::Args, direct::Direct};
 use crate::{geo::Database, model::Sample};
 use anyhow::{Result, ensure};
 use std::net::IpAddr;
-use std::{cell::RefCell, time::Duration};
+use std::{io, time::Duration};
 use trippy_core::{Builder, IcmpPacketType, Port, PortDirection, PrivilegeMode};
 use trippy_core::{ProbeStatus, Protocol};
 use trippy_privilege::Privilege;
@@ -12,59 +12,57 @@ pub fn permission() -> Result<bool> {
     Ok(!p.needs_privileges() || p.has_privileges())
 }
 
-fn observe(
-    probes: &[ProbeStatus],
+fn observe<'a>(
+    samples: &'a mut Vec<Sample>,
+    probe: &ProbeStatus,
     protocol: Protocol,
     target: IpAddr,
     geo: &Database,
-) -> Vec<Sample> {
-    let mut samples = Vec::new();
-    for probe in probes {
-        let (ttl, status, ip, rtt_ms, reached) = match probe {
-            ProbeStatus::NotSent | ProbeStatus::Skipped => continue,
-            ProbeStatus::Failed(p) => (p.ttl.0, "failed", None, None, false),
-            ProbeStatus::Awaited(p) => (p.ttl.0, "timeout", None, None, false),
-            ProbeStatus::Complete(p) => {
-                let (status, terminal) = match p.icmp_packet_type {
-                    IcmpPacketType::TimeExceeded(_) => ("time_exceeded", false),
-                    IcmpPacketType::EchoReply(_) => ("echo_reply", protocol == Protocol::Icmp),
-                    IcmpPacketType::Unreachable(code) => {
-                        let port = code.0 == if target.is_ipv4() { 3 } else { 4 };
-                        if protocol == Protocol::Udp && port {
-                            ("port_unreachable", true)
-                        } else {
-                            ("unreachable", false)
-                        }
-                    }
-                    IcmpPacketType::NotApplicable => ("reply", protocol != Protocol::Icmp),
-                };
-                let elapsed = p
-                    .received
-                    .duration_since(p.sent)
-                    .ok()
-                    .map(|d| d.as_secs_f64() * 1000.);
-                (
-                    p.ttl.0,
-                    status,
-                    Some(p.host),
-                    elapsed,
-                    terminal && p.host == target,
-                )
-            }
-        };
-        samples.push(Sample {
-            ttl,
-            status: status.into(),
-            ip,
-            rtt_ms,
-            target: reached,
-            geo: ip.map(|addr| geo.lookup(addr)).unwrap_or_default(),
-        });
-        if reached {
-            break;
-        }
+) -> Option<&'a Sample> {
+    if samples.last().is_some_and(|sample| sample.target) {
+        return None;
     }
-    samples
+    let (ttl, status, ip, rtt_ms, reached) = match probe {
+        ProbeStatus::NotSent | ProbeStatus::Skipped => return None,
+        ProbeStatus::Failed(p) => (p.ttl.0, "failed", None, None, false),
+        ProbeStatus::Awaited(p) => (p.ttl.0, "timeout", None, None, false),
+        ProbeStatus::Complete(p) => {
+            let (status, terminal) = match p.icmp_packet_type {
+                IcmpPacketType::TimeExceeded(_) => ("time_exceeded", false),
+                IcmpPacketType::EchoReply(_) => ("echo_reply", protocol == Protocol::Icmp),
+                IcmpPacketType::Unreachable(code) => {
+                    let port = code.0 == if target.is_ipv4() { 3 } else { 4 };
+                    if protocol == Protocol::Udp && port {
+                        ("port_unreachable", true)
+                    } else {
+                        ("unreachable", false)
+                    }
+                }
+                IcmpPacketType::NotApplicable => ("reply", protocol != Protocol::Icmp),
+            };
+            let elapsed = p
+                .received
+                .duration_since(p.sent)
+                .ok()
+                .map(|d| d.as_secs_f64() * 1000.);
+            (
+                p.ttl.0,
+                status,
+                Some(p.host),
+                elapsed,
+                terminal && p.host == target,
+            )
+        }
+    };
+    samples.push(Sample {
+        ttl,
+        status: status.into(),
+        ip,
+        rtt_ms,
+        target: reached,
+        geo: ip.map(|addr| geo.lookup(addr)).unwrap_or_default(),
+    });
+    samples.last()
 }
 
 pub struct Probes {
@@ -90,12 +88,13 @@ impl Probes {
         link: &Direct,
         target: IpAddr,
         geo: &Database,
+        mut on_hop: impl FnMut(usize, &Sample) -> io::Result<()>,
     ) -> Result<Vec<Vec<Sample>>> {
         let timeout = Duration::from_millis(args.timeout);
-        let rounds = RefCell::new(Vec::new());
+        let mut rounds = Vec::with_capacity(args.queries);
         // Open a fresh, explicitly bound channel per round. A changed scoped
         // route must stop the trace before any packet of the next round.
-        for _ in 0..args.queries {
+        for round in 1..=args.queries {
             link.verify(target)?;
             ensure!(permission()?, "raw socket permissions required");
             let mode = if cfg!(target_os = "macos") {
@@ -124,14 +123,17 @@ impl Probes {
                 .grace_duration(timeout.min(Duration::from_millis(150)))
                 .max_round_duration(timeout + Duration::from_millis(u64::from(args.max_hops) * 5))
                 .build()?;
-            tracer.run_with(|round| {
-                rounds
-                    .borrow_mut()
-                    .push(observe(round.probes, self.protocol, target, geo));
+            let mut samples = Vec::new();
+            tracer.run_with_probes(|probe| {
+                if let Some(sample) = observe(&mut samples, probe, self.protocol, target, geo) {
+                    on_hop(round, sample).map_err(|e| trippy_core::Error::Other(e.to_string()))?;
+                }
+                Ok(())
             })?;
+            rounds.push(samples);
         }
         link.verify(target)?;
-        Ok(rounds.into_inner())
+        Ok(rounds)
     }
 }
 
@@ -182,7 +184,14 @@ mod tests {
             }),
             ProbeStatus::Awaited(sent(3)),
         ];
-        let result = observe(&probes, Protocol::Tcp, target, &geo);
+        let mut result = Vec::new();
+        let mut emitted = Vec::new();
+        for probe in &probes {
+            if let Some(sample) = observe(&mut result, probe, Protocol::Tcp, target, &geo) {
+                emitted.push(sample.ttl);
+            }
+        }
+        assert_eq!(emitted, [1, 2]);
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].status, "timeout");
         assert_eq!(result[1].rtt_ms, Some(19.));
