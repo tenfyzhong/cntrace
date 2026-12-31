@@ -133,8 +133,11 @@ read/write access to Contents and Pull requests.
    Follow **Release** in GitHub Actions. It retests the tagged source, builds
    six native archives and seven Homebrew bottles, tests fresh bottle
    installations and checks the draft asset digests before publication.
-4. Check that the signed-off tap pull request passes both tap tests and
-   merges automatically. Install the formula or upgrade an existing copy.
+4. The Homebrew workflow pushes a signed-off formula change to its release
+   branch. It uses `gh pr create` for a new pull request or reuses the open
+   one on retries. It requests automatic squash merging with `gh pr merge`
+   for the exact commit. Check that both tap jobs pass and the pull request
+   merges. Install the formula or upgrade an existing copy.
    Check `cntrace --version`, `brew test tenfyzhong/tap/cntrace` and
    `brew linkage --test tenfyzhong/tap/cntrace`. Confirm that the version
    and bottle checksums match the release.
