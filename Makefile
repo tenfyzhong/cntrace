@@ -56,6 +56,6 @@ help:
 		'make check                         Check formatting, lint, and run tests' \
 		'make test                          Run Rust and release-tool tests' \
 		'make package                       Package the host build (optional TARGET)' \
-		'make release-check VERSION=0.1.0   Check release prerequisites without writing refs' \
-		'make release VERSION=0.1.0         Push an annotated tag to trigger GitHub Release' \
+		'make release-check VERSION=$(package-version)   Check release prerequisites without writing refs' \
+		'make release VERSION=$(package-version)         Push an annotated tag to trigger GitHub Release' \
 		'make clean                         Remove the build directory and packaged archives'
