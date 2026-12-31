@@ -143,10 +143,11 @@ An example of a carrier transition is `AS9808 → AS58807`. The first network
 is China Mobile CMNET and the second is CMIN2. Other labels include China
 Unicom AS9929, China Telecom 163 (AS4134) and CN2 (AS4809).
 
-CN2 GIA and GT share AS4809. The classifier estimates the tier from repeated
-IPv4 path patterns in either direction. It excludes the destination itself.
-It requires a consistent mainland/overseas transition in at least two rounds,
-using the observed segment or an adjacent overseas upstream.
+CN2 GIA and GT share AS4809. The estimate excludes terminal replies and
+requires at least two independent IPv4 rounds supporting the same tier.
+Each round must show a transition between mainland China and an overseas
+network within the backbone segment or at the adjacent overseas upstream.
+The backbone addresses in each qualifying segment must be distinct.
 
 | Estimate | Required backbone evidence within each qualifying round |
 | --- | --- |
@@ -163,67 +164,16 @@ carrier's commercial service level.
 
 Use `--lang en`, `--lang zh-CN` or `--lang zh-TW` to override detection.
 Automatic selection checks `LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, then `LANG`,
-followed by the system language. Traditional Chinese applies to Hant, Taiwan,
-Hong Kong and Macao. Other Chinese locales use Simplified Chinese. All other
-languages use English. JSON fields and identifiers stay the same across locales.
+followed by the system language. Chinese locales with a script tag follow
+`Hans` (Simplified) or `Hant` (Traditional). Without a script tag, Taiwan,
+Hong Kong and Macao use Traditional Chinese and other Chinese locales use
+Simplified Chinese. Other languages use English. JSON fields and identifiers
+stay the same across locales.
 Set `NO_COLOR` or use `--no-color` for plain text.
 
 The binary includes [DB-IP](https://db-ip.com) ASN Lite and Country Lite.
 Hop IPs stay local for lookups. Supply compatible MMDB or gzip-compressed MMDB
 files with `--asn-db` and `--country-db`. Each database has a 128 MiB
-uncompressed limit. See [data sources and checksums](data/README.md).
+uncompressed limit. See [data sources and checksums](https://github.com/tenfyzhong/cntrace/blob/main/data/README.md).
 
-## Build and test
-
-Use stable Rust with Clippy and rustfmt, Make and Python 3.11 or later.
-
-```sh
-make build
-make check
-make package
-```
-
-The release executable is in `target/release`. Archives go to `dist`.
-After a CLI change, regenerate all three scripts with
-`cargo run --locked --example generate_completions`. The Rust tests compare
-each file with the command definition. Run `bash tests/completions.sh` with
-Bash, Zsh, Fish and Python 3 installed to exercise real shell completions.
-Run the [vendored tracer tests](vendor/trippy-core/VENDOR.md) separately.
-On Linux, CI uses `sudo bash tests/egress.sh` with a debug build, iproute2,
-dnsmasq and tcpdump. It checks dual-stack packet captures inside isolated
-network namespaces with a competing tunnel route.
-
-## Release
-
-The required **CI Gate** checks all six native test jobs plus formatting,
-Clippy, packaging tests and Linux egress tests. After a version change is
-merged and main CI passes, run these commands from a clean, up-to-date main
-checkout with GitHub CLI authenticated.
-
-```sh
-make release-check VERSION=0.1.0
-make release VERSION=0.1.0
-```
-
-The annotated tag must match Cargo.toml. GitHub Actions reruns CI and builds
-six archives, native Homebrew bottles, a bottle manifest and checksums.
-Publication verifies asset digests before making the draft public.
-The Homebrew workflow opens a signed-off pull request to
-[tenfyzhong/homebrew-tap](https://github.com/tenfyzhong/homebrew-tap)
-and enables auto-merge after tap checks. Configure the repository secret
-`HOMEBREW_TAP_TOKEN` with a fine-grained token scoped only to that tap with
-Contents and Pull requests read/write access. To retry a tap update, run
-the **Publish to Homebrew** workflow with the existing release tag.
-
-If packaging fails before publication, fix the packaging workflow on main,
-then dispatch **Release** from main with the existing tag. The workflow checks
-that the tag belongs to main history and tests and compiles the original
-revision. Homebrew builds from the tagged source archive. Only packaging
-instructions come from the updated workflow. Intel Mac runners use their
-installed native Rust keg because Homebrew no longer ships all Rust build
-dependencies for Intel. The job checks that Rust is the sole dependency,
-verifies the compiler host and tests both the build and the poured bottle.
-
-cntrace is distributed under the [MIT license](LICENSE). See
-[third-party licenses and attribution](THIRD_PARTY.md) for the embedded
-databases, Trippy and other dependencies.
+[Contributing](https://github.com/tenfyzhong/cntrace/blob/main/CONTRIBUTING.md) · [License](LICENSE) · [Third-party notices](THIRD_PARTY.md)

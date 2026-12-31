@@ -39,7 +39,7 @@ cntrace --doctor
 cntrace example.com
 ```
 
-Homebrew 会自动下载适配当前系统的预编译包（bottle）。也可以从 [GitHub Releases](https://github.com/tenfyzhong/cntrace/releases) 手动下载，按 `SHA256SUMS` 校验后再解压。Linux 版需要 glibc，Windows 版的可执行文件名为 `cntrace.exe`。
+有匹配的预编译包（bottle）时，Homebrew 会自动下载。也可以从 [GitHub Releases](https://github.com/tenfyzhong/cntrace/releases) 手动下载，按 `SHA256SUMS` 校验后再解压。Linux 版需要 glibc，Windows 版的可执行文件名为 `cntrace.exe`。
 
 | 系统 | 探测条件 |
 | --- | --- |
@@ -102,7 +102,7 @@ cntrace --interface en0 --dns 192.168.1.1 example.com
 
 例如，`AS9808 → AS58807` 表示先观察到中国移动 CMNET，再观察到移动 CMIN2。其他常见标记包括联通 AS9929、电信 163（AS4134）和电信 CN2（AS4809）。
 
-**如何区分 CN2 GIA 和 GT？** 两者共用 AS4809。cntrace 排除目标地址，根据 IPv4 逐跳记录推测线路等级。无论从哪一端发起，至少两轮都要在骨干段或相邻的境外上游观察到一致的中国大陆与境外边界，并且每轮都要满足相应条件。
+**如何区分 CN2 GIA 和 GT？** 两者共用 AS4809。cntrace 会排除标记为到达目标的回应。至少两轮 IPv4 探测要分别满足同一等级的条件。每轮都要在骨干段或相邻的境外上游观察到中国大陆与境外网络之间的切换，且用于判断的骨干地址不能重复。
 
 | 结果 | 每轮需要的骨干段证据 |
 | --- | --- |
@@ -114,37 +114,8 @@ cntrace --interface en0 --dns 192.168.1.1 example.com
 
 ### 语言和离线数据库
 
-使用 `--lang en`、`--lang zh-CN` 或 `--lang zh-TW` 手动选择语言。自动检测依次检查 `LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 和 `LANG`，均未设置时跟随系统语言。繁体字标记 Hant 以及台湾、香港、澳门的中文环境使用繁体中文，其他中文环境使用简体中文，其他语言使用英文。JSON 字段和标识符不随界面语言变化。可设置 `NO_COLOR` 或使用 `--no-color` 关闭颜色。
+使用 `--lang en`、`--lang zh-CN` 或 `--lang zh-TW` 手动选择语言。自动检测依次检查 `LC_ALL`、`LC_MESSAGES`、`LANGUAGE` 和 `LANG`，均未设置时跟随系统语言。中文环境优先使用 `Hans`（简体）或 `Hant`（繁体）标记。没有字形标记时，台湾、香港、澳门的中文环境使用繁体中文，其他中文环境使用简体中文。其他语言使用英文。JSON 字段和标识符不随界面语言变化。可设置 `NO_COLOR` 或使用 `--no-color` 关闭颜色。
 
-程序内置 [DB-IP](https://db-ip.com) ASN Lite 和 Country Lite。逐跳 IP 的归属查询在本机完成。使用 `--asn-db` 和 `--country-db` 可以替换为兼容的 MMDB 文件或 gzip 压缩的 MMDB 文件。每个库解压后最多 128 MiB。详见[数据来源和校验值](data/README.md)。
+程序内置 [DB-IP](https://db-ip.com) ASN Lite 和 Country Lite。逐跳 IP 的归属查询在本机完成。使用 `--asn-db` 和 `--country-db` 可以替换为兼容的 MMDB 文件或 gzip 压缩的 MMDB 文件。每个库解压后最多 128 MiB。详见[数据来源和校验值](https://github.com/tenfyzhong/cntrace/blob/main/data/README.md)。
 
-## 构建与测试
-
-需要稳定版 Rust、Clippy、rustfmt、Make 和 Python 3.11 或更新版本。
-
-```sh
-make build
-make check
-make package
-```
-
-可执行文件在 `target/release`，压缩包在 `dist`。修改命令行参数后，运行 `cargo run --locked --example generate_completions` 重新生成三个补全脚本。Rust 测试会检查脚本与命令定义是否一致。安装 Bash、Zsh、Fish 和 Python 3 后，运行 `bash tests/completions.sh` 实测交互式补全。
-
-[内置探测引擎的测试](vendor/trippy-core/VENDOR.md)需要单独运行。Linux CI 使用调试版程序、iproute2、dnsmasq 和 tcpdump 运行 `sudo bash tests/egress.sh`，在存在竞争隧道路由的隔离网络命名空间里抓包验证 IPv4 与 IPv6 出口。
-
-## 发布
-
-主分支要求 **CI Gate** 通过，覆盖 6 个平台的原生测试、格式检查、Clippy、打包和 Linux 出口测试。合入版本变更并通过主分支 CI 后，登录 GitHub CLI，在干净且已同步的 main 分支上执行以下命令。
-
-```sh
-make release-check VERSION=0.1.0
-make release VERSION=0.1.0
-```
-
-附注标签要与 Cargo.toml 版本一致。GitHub Actions 会重跑 CI，构建 6 个压缩包、原生 Homebrew bottles、bottle 清单和校验文件。发布前会核对草稿中各项资产的摘要。Homebrew 工作流会向 [tenfyzhong/homebrew-tap](https://github.com/tenfyzhong/homebrew-tap) 提交带签署信息的 PR，等待检查通过后自动合并。
-
-将仅限该 tap 仓库的细粒度令牌配置为仓库密钥 `HOMEBREW_TAP_TOKEN`，授予 Contents 和 Pull requests 读写权限。如需重试更新 tap，在 **Publish to Homebrew** 工作流中填入已有的发布标签。
-
-如果在正式发布前打包失败，先在 main 修复打包流程，再从 main 运行 **Release** 并指定原标签。工作流会确认标签属于 main 的历史记录，测试并编译该标签对应的原始提交。Homebrew 使用标签源码包构建，更新的工作流只负责打包。由于 Homebrew 已不再提供 Intel Mac 上的全部 Rust 构建依赖，Intel 运行器使用预装的原生 Rust，检查该配方只有 Rust 一个依赖并验证编译器架构，同时测试源码构建和安装后的 bottle。
-
-cntrace 采用 [MIT 许可证](LICENSE)。内置数据库、Trippy 和其他依赖的许可及署名见[第三方声明](THIRD_PARTY.md)。
+[参与开发](https://github.com/tenfyzhong/cntrace/blob/main/CONTRIBUTING.md) · [许可证](LICENSE) · [第三方声明](THIRD_PARTY.md)

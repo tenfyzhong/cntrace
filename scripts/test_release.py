@@ -126,6 +126,11 @@ class ReleasePackageTest(unittest.TestCase):
                 package.render_formula("0.1.0", "a" * 64, completion_root=self.root)
             (self.root / name).write_text("restored\n")
 
+    def test_formula_installs_both_user_guides_when_present_in_source(self):
+        result = package.render_formula("0.1.1", "a" * 64)
+        self.assertIn('doc.install "README.md"', result)
+        self.assertIn('doc.install "README.zh-CN.md" if File.exist?("README.zh-CN.md")', result)
+
     def test_intel_bottle_uses_installed_rust_without_changing_source_install_requirements(self):
         result = package.render_formula("0.1.0", "a" * 64)
         self.assertIn('depends_on "rust" => :build', result)
