@@ -46,7 +46,10 @@ bind -x '"\C-xd": printf "\nshell-smoke-finished\n"'
 ZSH_SETUP = r'''
 fpath=("$CNTRACE_SMOKE_DIR" $fpath)
 autoload -Uz compinit
-compinit -D
+# Exclude insecure search paths supplied by the host without prompting.
+# Require the fixture to be registered by its own #compdef declaration.
+compinit -D -i || exit 1
+[[ $fpath[1] == "$CNTRACE_SMOKE_DIR" && ${_comps[cntrace]} == _cntrace ]] || exit 1
 bindkey -e
 bindkey '^Xl' list-choices
 _cntrace_smoke_done() { zle -M shell-smoke-finished; }
