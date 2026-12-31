@@ -114,6 +114,20 @@ class ReleaseManifestTest(unittest.TestCase):
             path = self.directory / f"cntrace--{self.version}.{platform}.bottle.json"
             path.write_text(json.dumps(raw_metadata), encoding="utf-8")
 
+    def test_manifest_accepts_only_full_git_object_names(self):
+        for length in range(70):
+            revision = "c" * length
+            with self.subTest(length=length):
+                if length in (40, 64):
+                    package.prepare_release(self.version, revision, self.source_sha256, self.directory)
+                    package.read_published_bottles(self.version, revision, self.directory)
+                else:
+                    with self.assertRaises(ValueError):
+                        package.prepare_release(self.version, revision, self.source_sha256, self.directory)
+        for revision in ("z" * 40, "A" * 64, "c" * 63 + "\n"):
+            with self.assertRaises(ValueError):
+                package.prepare_release(self.version, revision, self.source_sha256, self.directory)
+
     def test_all_release_assets_have_digests(self):
         files = package.prepare_release(self.version, self.revision, self.source_sha256, self.directory)
         self.assertEqual(len(files), 15)

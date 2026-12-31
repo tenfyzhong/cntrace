@@ -62,7 +62,10 @@ pub struct Quality {
 }
 
 fn percent(n: usize, count: usize) -> Option<f64> {
-    (count > 0).then(|| 100. * n as f64 / count as f64)
+    if count == 0 {
+        return None;
+    }
+    Some(100. * n as f64 / count as f64)
 }
 
 pub fn summarize(rounds: &[Vec<Sample>]) -> Quality {

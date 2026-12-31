@@ -106,6 +106,12 @@ def require_hex(value, length, description):
     return value
 
 
+def require_revision(revision):
+    # Both SHA-1 and SHA-256 repositories use full lowercase Git object IDs.
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", revision):
+        raise ValueError("Invalid source commit")
+
+
 def render_formula(version, source_sha256):
     stable_version(version)
     require_hex(source_sha256, 64, "source archive SHA-256")
@@ -157,7 +163,7 @@ def save_json(path, content):
 
 def prepare_release(version, revision, source_sha256, directory):
     stable_version(version)
-    require_hex(revision, 40, "source commit")
+    require_revision(revision)
     require_hex(source_sha256, 64, "source archive SHA-256")
     files = [directory / archive_name(version, target) for target in TARGETS]
     metadata = {}
@@ -181,6 +187,7 @@ def prepare_release(version, revision, source_sha256, directory):
 
 
 def read_published_bottles(version, revision, directory):
+    require_revision(revision)
     raw = json.loads((directory / BOTTLE_MANIFEST).read_text(encoding="utf-8"))
     if raw.get("version") != version or raw.get("revision") != revision:
         raise ValueError("The bottle manifest does not match the release tag and commit")
