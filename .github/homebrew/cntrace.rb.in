@@ -1,0 +1,21 @@
+# frozen_string_literal: true
+
+class Cntrace < Formula
+  desc "Trace network paths and identify Chinese carrier backbones"
+  homepage "https://github.com/tenfyzhong/cntrace"
+  url "https://github.com/tenfyzhong/cntrace/archive/refs/tags/@VERSION@.tar.gz"
+  sha256 "@SOURCE_SHA256@"
+  license "MIT"
+
+  depends_on "rust" => :build
+
+  def install
+    system "cargo", "install", *std_cargo_args
+    doc.install "README.md", "LICENSE", "THIRD_PARTY.md"
+  end
+
+  test do
+    assert_equal "cntrace #{version}", shell_output("#{bin}/cntrace --version").strip
+    assert_match "--max-hops", shell_output("#{bin}/cntrace --lang en --help")
+  end
+end

@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Verify the release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      revision: ${{ steps.release.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the stable tag, Cargo version and main history
+        id: release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          test "$GITHUB_REPOSITORY" = tenfyzhong/cntrace
+          python3 scripts/package.py check-version --version "$TAG"
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          revision=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          test "$revision" = "$(git rev-parse --verify "$GITHUB_SHA^{commit}")"
+          test "$revision" = "$(git rev-parse HEAD)"
+          git merge-base --is-ancestor "$revision" refs/remotes/origin/main
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify the release commit
+    needs: resolve
+    uses: ./.github/workflows/test.yml
+
+  archives:
+    name: Archive (${{ matrix.target }})
+    needs: resolve
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Compile and smoke-test a native binary
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        shell: bash
+        run: |
+          rustup toolchain install "stable-$TARGET" --profile minimal --no-self-update
+          cargo "+stable-$TARGET" build --locked --release --target "$TARGET"
+          binary="target/$TARGET/release/cntrace"
+          if [[ "$RUNNER_OS" == Windows ]]; then binary="$binary.exe"; fi
+          test "$("$binary" --version)" = "cntrace $RELEASE_TAG"
+          "$binary" --lang en --help
+          python scripts/package.py archive --version "$RELEASE_TAG" \
+            --target "$TARGET" --binary "$binary" --output dist
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: cntrace-standalone-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+
+  bottles:
+    name: Build native Homebrew bottles
+    needs: resolve
+    uses: ./.github/workflows/homebrew-build.yml
+    with:
+      tag: ${{ needs.resolve.outputs.tag }}
+      revision: ${{ needs.resolve.outputs.revision }}
+
+  publish:
+    name: Publish the verified GitHub Release
+    needs: [resolve, verify, archives, bottles]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: cntrace-standalone-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: cntrace-native-bottle-*
+          path: dist
+          merge-multiple: true
+      - name: Verify and publish all release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          REVISION: ${{ needs.resolve.outputs.revision }}
+          SOURCE_SHA256: ${{ needs.bottles.outputs.source-sha256 }}
+        run: |
+          python3 scripts/package.py publish --version "$RELEASE_TAG" --revision "$REVISION" \
+            --source-sha256 "$SOURCE_SHA256" --directory dist
+
+  homebrew:
+    name: Update the Homebrew tap
+    needs: [resolve, publish]
+    uses: ./.github/workflows/homebrew.yml
+    with:
+      tag: ${{ needs.resolve.outputs.tag }}
+    secrets:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

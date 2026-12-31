@@ -1,0 +1,98 @@
+name: Build Homebrew bottles
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
+    outputs:
+      source-sha256:
+        value: ${{ jobs.prepare.outputs.source-sha256 }}
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare the source formula
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      source-sha256: ${{ steps.formula.outputs.source-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Download and checksum the tagged source
+        id: formula
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          python3 scripts/package.py check-version --version "$RELEASE_TAG"
+          source_archive="$RUNNER_TEMP/cntrace-source.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$source_archive" \
+            "https://github.com/tenfyzhong/cntrace/archive/refs/tags/$RELEASE_TAG.tar.gz"
+          read -r checksum _ < <(sha256sum "$source_archive")
+          python3 scripts/package.py formula --version "$RELEASE_TAG" \
+            --source-sha256 "$checksum" --output cntrace.rb
+          echo "source-sha256=$checksum" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: cntrace-source-formula
+          path: cntrace.rb
+          if-no-files-found: error
+
+  bottle:
+    name: Bottle (${{ matrix.platform }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            platform: sequoia
+          - runner: macos-15
+            platform: arm64_sequoia
+          - runner: macos-26-intel
+            platform: tahoe
+          - runner: macos-26
+            platform: arm64_tahoe
+          - runner: xcode-27
+            platform: arm64_golden_gate
+          - runner: ubuntu-24.04
+            platform: x86_64_linux
+          - runner: ubuntu-24.04-arm
+            platform: arm64_linux
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - uses: Homebrew/actions/setup-homebrew@1f8e202ffddf94def7f42f6fa3a482e821489f9c # 2026.07.10.1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: cntrace-source-formula
+          path: prepared
+      - name: Build a native bottle and test a fresh pour
+        env:
+          FORMULA_PATH: ${{ github.workspace }}/prepared/cntrace.rb
+          RELEASE_TAG: ${{ inputs.tag }}
+          BOTTLE_TAG: ${{ matrix.platform }}
+        run: |
+          mkdir bottles
+          cd bottles
+          bash ../scripts/build-bottle.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: cntrace-native-bottle-${{ matrix.platform }}
+          path: bottles/*
+          if-no-files-found: error
+          compression-level: 0
