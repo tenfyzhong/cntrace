@@ -84,9 +84,20 @@ cntrace --json example.com > trace.json
 cntrace --lang zh-TW --help
 ```
 
-The default is three ICMP rounds, up to 30 hops per round. Reports (`-r`) use
-20 rounds by default. Set `-q` for 1–1000 rounds, `-m` for 1–254 hops and
-`--timeout` for a timeout in milliseconds (default 1000). Use `-4` or `-6`
+Quick traces print one line per hop. By default, cntrace sends three ICMP
+probes at each TTL and prints the results in send order before moving on.
+Each probe has a fixed-width RTT column. A timeout shows as `*` and a local
+send failure as `!` in that column. The IP column shows the first responder.
+If a different address replies, its details appear at the end of the row
+with the probe number, such as `#2` for the second probe. The trace
+stops after finishing the first hop with a destination reply or reaching
+the hop limit. The route and quality summary appears once at the end.
+
+Use `-q` (1–1000) to set probes per hop. For `--json` and `--report`, it sets
+the number of complete rounds instead. These modes print one final result
+and default to three rounds, or 20 with `--report`. Use `-m` to set the hop
+limit (1–254, default 30) and `--timeout` for the timeout in milliseconds
+(default 1000). Use `-4` or `-6`
 to select a family. Hostnames try IPv4 first. TCP defaults to port 443 and
 UDP to 33434.
 
@@ -128,6 +139,11 @@ affect traffic. Virtual machines and containers see only their own interfaces.
 Each row identifies a TTL, responder, ASN, network and country or region when
 available. Timeouts can reflect ICMP filtering or rate limiting. Look at later
 hops and the destination before interpreting intermediate loss.
+
+For the summary, the first probe at each hop forms the first sample path,
+the second forms the next, and so on. Each path counts as one round for
+statistics and route classification. The network path shows the sample
+path with the most replies.
 
 - **Arrival rate** counts rounds with a destination response divided by rounds
   that sent at least one probe. A completed trace can have zero arrivals.

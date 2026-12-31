@@ -13,7 +13,7 @@ The cntrace code is distributed under the MIT license in the accompanying [LICEN
 
 ## Trippy
 
-Copyright 2022 [Trippy Contributors](https://github.com/fujiapple852/trippy/graphs/contributors). cntrace includes a modified copy of [trippy-core 0.13.0](https://github.com/fujiapple852/trippy/tree/0.13.0), with interface binding added to its probe sockets. The Apache 2.0 license is reproduced below.
+Copyright 2022 [Trippy Contributors](https://github.com/fujiapple852/trippy/graphs/contributors). cntrace includes a modified copy of [trippy-core 0.13.0](https://github.com/fujiapple852/trippy/tree/0.13.0), with interface binding and repeated probes at a single TTL. The Apache 2.0 license is reproduced below.
 
 ## Rust library
 

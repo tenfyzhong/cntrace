@@ -1,5 +1,5 @@
 complete -c cntrace -s p -l port -d 'Set the TCP or UDP destination port (1–65535).' -r
-complete -c cntrace -s q -l queries -d 'Set the number of rounds (1–1000, default: 3 for a trace or 20 for a report).' -r
+complete -c cntrace -s q -l queries -d 'Set probes per hop for quick traces or rounds for reports and JSON (1–1000, default 3 or 20 with --report).' -r
 complete -c cntrace -s m -l max-hops -d 'Set the maximum hop count (1–254, default: 30).' -r
 complete -c cntrace -l timeout -d 'Set the probe timeout in milliseconds (1–60000, default: 1000).' -r
 complete -c cntrace -s i -l interface -d 'Use the specified non-tunnel network interface.' -r

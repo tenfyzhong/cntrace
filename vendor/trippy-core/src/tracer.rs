@@ -1,4 +1,4 @@
-// Modified for cntrace to bind probe sockets to network interfaces.
+// Modified for cntrace to bind probe sockets and probe a single TTL.
 
 use crate::error::Result;
 use crate::net::egress::Egress;
@@ -169,6 +169,12 @@ impl Tracer {
     /// - [`Tracer::run`] - Run the tracer without a custom round handler.
     pub fn run_with<F: Fn(&Round<'_>)>(&self, func: F) -> Result<()> {
         self.inner.run_with(func)
+    }
+
+    /// Send a batch of probes at the configured first TTL. The maximum round
+    /// duration bounds the wait for all replies, which are returned in send order.
+    pub fn run_hop(&self, count: u8) -> Result<Vec<crate::ProbeStatus>> {
+        self.inner.run_hop(count)
     }
 
     /// Spawn the tracer on a new thread.
@@ -655,7 +661,7 @@ mod inner {
         }
 
         #[instrument(skip_all, level = "trace")]
-        fn run_internal<F: Fn(&Round<'_>)>(&self, func: F) -> Result<()> {
+        fn channel(&self) -> Result<Channel<SocketImpl>> {
             // if we are given a source address, validate it otherwise
             // discover it based on the target address and interface.
             let interface = self
@@ -679,6 +685,16 @@ mod inner {
             if self.drop_privileges {
                 Privilege::drop_privileges()?;
             }
+            Ok(channel)
+        }
+
+        pub(super) fn run_hop(&self, count: u8) -> Result<Vec<crate::ProbeStatus>> {
+            let channel = self.channel()?;
+            Strategy::new(&self.make_strategy_config(), |_| {}).run_hop(channel, count)
+        }
+
+        fn run_internal<F: Fn(&Round<'_>)>(&self, func: F) -> Result<()> {
+            let channel = self.channel()?;
             let strategy_config = self.make_strategy_config();
             let strategy = Strategy::new(&strategy_config, |round| {
                 self.handler(round);
