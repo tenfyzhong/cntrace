@@ -10,7 +10,7 @@ class Cntrace < Formula
   depends_on "rust" => :build
 
   def install
-    ENV.prepend_path "PATH", Formula["rust"].opt_bin if OS.mac? && Hardware::CPU.intel?
+    ENV.prepend_path "PATH", formula_opt_bin("rust") if OS.mac? && Hardware::CPU.intel?
     system "cargo", "install", *std_cargo_args
     doc.install "README.md", "LICENSE", "THIRD_PARTY.md"
 @COMPLETIONS@

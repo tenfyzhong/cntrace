@@ -129,7 +129,7 @@ class ReleasePackageTest(unittest.TestCase):
     def test_intel_bottle_uses_installed_rust_without_changing_source_install_requirements(self):
         result = package.render_formula("0.1.0", "a" * 64)
         self.assertIn('depends_on "rust" => :build', result)
-        self.assertIn('ENV.prepend_path "PATH", Formula["rust"].opt_bin', result)
+        self.assertIn('ENV.prepend_path "PATH", formula_opt_bin("rust") if OS.mac? && Hardware::CPU.intel?', result)
         self.assertLess(result.index('ENV.prepend_path'), result.index('system "cargo"'))
 
 

@@ -44,6 +44,11 @@ cleanup() {
 trap cleanup EXIT
 cp "$FORMULA_PATH" "$tap_formula"
 
+# Check the generated formula against the tap's audit rules before publication.
+if [[ "$BOTTLE_TAG" == x86_64_linux ]]; then
+    brew audit --strict "$formula"
+fi
+
 check_installation() {
     local prefix
     prefix="$(brew --prefix "$formula")"
