@@ -1,5 +1,7 @@
 # cntrace
 
+English · [简体中文](README.zh-CN.md)
+
 [![CI](https://github.com/tenfyzhong/cntrace/actions/workflows/test.yml/badge.svg)](https://github.com/tenfyzhong/cntrace/actions/workflows/test.yml)
 
 Trace one IP address or domain from your computer. See the responding networks,
@@ -9,12 +11,12 @@ the destination. The Rust CLI runs on Linux, macOS and Windows (x86-64 and ARM64
 ## Ask an agent to install and test cntrace
 
 Copy this prompt into an agent that can run commands on your computer.
-Replace `example.com` with one IP address or domain you want to test.
+Replace `example.com` in the first line with the IP address or domain you want to test.
 
 ```text
 Install cntrace on this computer and test the route to example.com.
 
-1. Check the OS, CPU architecture and any existing cntrace installation.
+1. Check the OS and CPU architecture. If cntrace is installed, go to step 3.
    On macOS or Linux with Homebrew, run brew install tenfyzhong/tap/cntrace
    if needed. Use the matching bottle when available.
 2. Without Homebrew, download the matching Linux, macOS or Windows archive
@@ -25,8 +27,9 @@ Install cntrace on this computer and test the route to example.com.
 3. Run cntrace --version and cntrace --doctor. Report the version, interface
    and readiness. Keep VPN, proxy, firewall and routing settings unchanged.
    If permissions or a direct route are missing, explain what blocked the test.
-4. Run cntrace --report --json example.com locally. If the destination never
-   responds to ICMP, try cntrace --tcp --port 443 --json example.com once.
+4. Substitute the address from the first line for TARGET in both commands.
+   Run cntrace --report --json TARGET locally. If the destination never
+   responds to ICMP, try cntrace --tcp --port 443 --json TARGET once.
 5. In my language, summarize the actual measurements for each protocol.
    Include the AS path, carrier evidence, arrival rate, average RTT, P95,
    jitter and loss. Treat CN2 GIA/GT as estimates. Distinguish unanswered

@@ -19,7 +19,7 @@ REPOSITORY = "tenfyzhong/cntrace"
 FORMULA = "tenfyzhong/tap/cntrace"
 TAP_FORMULA_PATH = "Library/Taps/tenfyzhong/homebrew-tap/Formula/cntrace.rb"
 ROOT = Path(__file__).resolve().parent.parent
-DOCUMENTS = ("README.md", "LICENSE", "THIRD_PARTY.md")
+DOCUMENTS = ("README.md", "README.zh-CN.md", "LICENSE", "THIRD_PARTY.md")
 COMPLETIONS = {
     "completions/cntrace.bash": ("bash", "cntrace"),
     "completions/_cntrace": ("zsh", "_cntrace"),

@@ -73,7 +73,8 @@ jobs:
           cargo +stable clippy --locked --offline --all-targets -- -D warnings
       - name: Test packaging and release tools
         run: |
-          git restore --source="$GITHUB_SHA" -- scripts .github/homebrew completions tests/completions.sh THIRD_PARTY.md
+          git restore --source="$GITHUB_SHA" -- scripts .github/homebrew completions \
+            tests/completions.sh README.md README.zh-CN.md THIRD_PARTY.md
           python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - name: Test the vendored tracer
         run: |

@@ -100,7 +100,8 @@ jobs:
           test "$("$binary" --version)" = "cntrace $RELEASE_TAG"
           "$binary" --lang en --help
           # Only packaging inputs come from the workflow revision on a retry.
-          git restore --source="$GITHUB_SHA" -- scripts/package.py completions README.md THIRD_PARTY.md
+          git restore --source="$GITHUB_SHA" -- scripts/package.py completions \
+            README.md README.zh-CN.md THIRD_PARTY.md
           python scripts/package.py archive --version "$RELEASE_TAG" \
             --target "$TARGET" --binary "$binary" --output dist
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
