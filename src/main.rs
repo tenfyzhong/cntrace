@@ -89,7 +89,9 @@ fn run(args: &Args, lang: Lang) -> Result<bool> {
     let color =
         io::stdout().is_terminal() && !args.no_color && std::env::var_os("NO_COLOR").is_none();
     let mut stdout = io::stdout().lock();
-    let live = args.quick().then(|| render::Live::new(&trace, lang, color));
+    let live = args
+        .quick()
+        .then(|| render::Live::new(&trace, lang, color, args.queries));
     if let Some(live) = &live {
         live.start(&mut stdout)?;
     }

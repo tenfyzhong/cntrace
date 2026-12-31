@@ -16,18 +16,28 @@ const EVIDENCE_ROUND_LIMIT: usize = 3;
 pub struct Live {
     lang: Lang,
     intro: String,
-    widths: [usize; 6],
+    widths: Vec<usize>,
 }
 
 impl Live {
-    pub fn new(trace: &Trace, lang: Lang, color: bool) -> Self {
+    pub fn new(trace: &Trace, lang: Lang, color: bool, queries: usize) -> Self {
         let ip_width = if trace.destination.is_ipv4() { 15 } else { 39 };
-        let columns =
-            ["hop", "IP", "ASN", "country", "rtt", "network"].map(|key| lang.text(key).to_owned());
-        let mut widths = [3, ip_width, 12, 2, 28, 0];
-        for (width, cell) in widths.iter_mut().zip(&columns) {
-            *width = (*width).max(cell.width());
+        let mut columns =
+            Vec::from(["hop", "IP", "ASN", "country"].map(|key| lang.text(key).to_owned()));
+        let mut widths = vec![3, ip_width, 12, 2];
+        // The maximum supported timeout is 60 seconds. Reserve each slot
+        // before the first hop so even a timeout occupies the full column.
+        let rtt = lang.text("rtt");
+        let slot = "60000.00 ms"
+            .width()
+            .max(format!("{rtt} {queries}").width());
+        for index in 1..=queries {
+            columns.push(format!("{rtt} {index}"));
+            widths.push(slot);
         }
+        columns.push(lang.text("network").to_owned());
+        widths.push(0);
+        fit_widths(&mut widths, &columns);
         let mut intro = header(trace, lang);
         write_row(&mut intro, &columns, &widths, 0..0, color);
         intro.push('\n');
@@ -47,47 +57,38 @@ impl Live {
         let Some(first) = samples.first() else {
             return Ok(());
         };
-        let mut line = String::new();
-        let mut remaining = samples;
-        // Keep attempts in send order. A change of responder starts another
-        // address and timing group on the same line, without repeating the TTL.
-        while !remaining.is_empty() {
-            let reply = remaining.iter().find(|s| s.ip.is_some());
-            let address = reply.and_then(|r| r.ip);
-            let end = remaining
-                .iter()
-                .position(|s| s.ip.is_some() && s.ip != address)
-                .unwrap_or(remaining.len());
-            let (group, rest) = remaining.split_at(end);
-            let times = group
-                .iter()
-                .map(|s| match s.status.as_str() {
-                    "timeout" => "*".to_owned(),
-                    "failed" => "!".to_owned(),
-                    _ => s
-                        .rtt_ms
-                        .map_or_else(|| NO_VALUE.to_owned(), |ms| format!("{ms:.2} ms")),
-                })
-                .collect::<Vec<_>>()
-                .join("  ");
-            if let Some(sample) = reply {
-                let [ip, asn, network, country] = responder(&[sample], self.lang);
-                if line.is_empty() {
-                    let cells = [first.ttl.to_string(), ip, asn, country, times, network];
-                    write_row(&mut line, &cells, &self.widths, 0..0, false);
-                } else {
-                    let _ = write!(line, "  {ip}  {asn}  {country}  {times}  {network}");
-                }
-            } else {
-                let _ = write!(
-                    line,
-                    "{:>width$}  {times}",
-                    first.ttl,
-                    width = self.widths[0]
-                );
+        // Only the first responder occupies the fixed metadata columns.
+        // Identify other addresses by probe number after the timing columns.
+        let primary = samples.iter().find(|s| s.ip.is_some());
+        let primary_ip = primary.and_then(|s| s.ip);
+        let [ip, asn, mut network, country] = match primary {
+            Some(reply) => responder(&[reply], self.lang),
+            None => std::array::from_fn(|_| NO_VALUE.to_owned()),
+        };
+        let mut cells = vec![first.ttl.to_string(), ip, asn, country];
+        for (index, sample) in samples.iter().enumerate() {
+            cells.push(match sample.status.as_str() {
+                "timeout" => "*".to_owned(),
+                "failed" => "!".to_owned(),
+                _ => sample
+                    .rtt_ms
+                    .map_or_else(|| NO_VALUE.to_owned(), |ms| format!("{ms:.2} ms")),
+            });
+            if sample.ip.is_some() && sample.ip != primary_ip {
+                let [ip, asn, name, country] = responder(&[sample], self.lang);
+                let _ = write!(network, "  [#{} {ip}  {asn}  {country}  {name}]", index + 1);
             }
-            remaining = rest;
         }
+        if cells.len() >= self.widths.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "more samples than RTT columns",
+            ));
+        }
+        cells.resize_with(self.widths.len() - 1, String::new);
+        cells.push(network);
+        let mut line = String::new();
+        write_row(&mut line, &cells, &self.widths, 0..0, false);
         writeln!(out, "{line}")?;
         out.flush()
     }
@@ -401,12 +402,16 @@ fn evidence_positions(positions: &[(usize, u8)], lang: Lang, detailed: bool) -> 
     rendered.join("  ")
 }
 
+fn fit_widths(widths: &mut [usize], row: &[String]) {
+    for (width, cell) in widths.iter_mut().zip(row) {
+        *width = (*width).max(cell.width());
+    }
+}
+
 fn write_table(out: &mut String, rows: &[Vec<String>], color: bool) {
     let mut widths = vec![0; rows[0].len()];
     for row in rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.width());
-        }
+        fit_widths(&mut widths, row);
     }
     for (index, row) in rows.iter().enumerate() {
         write_row(out, row, &widths, 5..row.len(), color && index == 0);
@@ -496,7 +501,7 @@ mod tests {
 
     fn quick(report: &Report, lang: Lang, color: bool) -> String {
         let mut out = Vec::new();
-        let live = Live::new(&report.trace, lang, color);
+        let live = Live::new(&report.trace, lang, color, report.rounds.len());
         live.start(&mut out).unwrap();
         for hop in &report.quality.hops {
             let samples: Vec<_> = report
@@ -548,10 +553,106 @@ mod tests {
             .collect();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].matches("192.0.2.1").count(), 1);
-        assert!(rows[0].contains("3.00 ms  *  1.00 ms"));
-        assert!(rows[1].contains("192.0.2.2") && rows[1].contains("192.0.2.3"));
+        assert!(rows[0].find("3.00 ms").unwrap() < rows[0].find('*').unwrap());
+        assert!(rows[0].find('*').unwrap() < rows[0].find("1.00 ms").unwrap());
+        assert!(rows[1].contains("192.0.2.2") && rows[1].contains("[#3 192.0.2.3"));
         assert!(rows[1].find("4.00 ms").unwrap() < rows[1].find('!').unwrap());
         assert!(rows[1].find('!').unwrap() < rows[1].find("5.00 ms").unwrap());
+    }
+
+    #[test]
+    fn live_headers_match_probe_positions_for_custom_query_counts() {
+        let trace = report(vec![]).trace;
+        let lang = Lang::SimplifiedChinese;
+        let reply = sample(254, "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 0.5, "cn2");
+        for queries in [1, 2, 3, 10, 33, 1000] {
+            let live = Live::new(&trace, lang, false, queries);
+            let mut out = Vec::new();
+            live.start(&mut out).unwrap();
+            live.hop(&mut out, &vec![reply.clone(); queries]).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            let mut lines = text.lines().rev();
+            let row = lines.next().unwrap();
+            let header = lines.next().unwrap();
+            let starts = |line: &str, token: &str| {
+                line.match_indices(token)
+                    .map(|(pos, _)| line[..pos].width())
+                    .collect::<Vec<_>>()
+            };
+            let columns = starts(header, lang.text("rtt"));
+            assert_eq!(columns.len(), queries);
+            assert_eq!(columns, starts(row, "0.50 ms"));
+            assert_eq!(
+                starts(header, lang.text("network")),
+                starts(row, lang.text("cn2"))
+            );
+        }
+    }
+
+    #[test]
+    fn placeholders_keep_all_probe_and_network_columns_aligned() {
+        let reply = sample(1, "192.0.2.1", 1.0, "cn2");
+        let timeout = Sample {
+            ip: None,
+            rtt_ms: None,
+            status: "timeout".into(),
+            ..reply.clone()
+        };
+        let failed = Sample {
+            status: "failed".into(),
+            ..timeout.clone()
+        };
+        let long = Sample {
+            rtt_ms: Some(60000.0),
+            ..reply.clone()
+        };
+        let alternate = sample(1, "192.0.2.2", 2.0, "cmi");
+        let cases = [
+            (&reply, "1.00 ms"),
+            (&timeout, "*"),
+            (&long, "60000.00 ms"),
+            (&failed, "!"),
+            (&alternate, "2.00 ms"),
+        ];
+        for lang in [
+            Lang::English,
+            Lang::SimplifiedChinese,
+            Lang::TraditionalChinese,
+        ] {
+            for destination in ["192.0.2.9", "2001:db8::9"] {
+                let mut trace = report(vec![]).trace;
+                trace.destination = destination.parse().unwrap();
+                let live = Live::new(&trace, lang, false, 3);
+                let row = |samples: &[Sample]| {
+                    let mut out = Vec::new();
+                    live.hop(&mut out, samples).unwrap();
+                    String::from_utf8(out).unwrap()
+                };
+                let reference = row(&[reply.clone(), reply.clone(), reply.clone()]);
+                let offsets: Vec<_> = reference
+                    .match_indices("1.00 ms")
+                    .map(|(pos, _)| reference[..pos].width())
+                    .collect();
+                let network = reference[..reference.find(lang.text("cn2")).unwrap()].width();
+                for a in cases {
+                    for b in cases {
+                        for c in cases {
+                            let line = row(&[a.0.clone(), b.0.clone(), c.0.clone()]);
+                            let mut rest = line.as_str();
+                            for (i, (_, value)) in [a, b, c].iter().enumerate() {
+                                let pos = rest.find(value).unwrap();
+                                let start = line.len() - rest.len() + pos;
+                                assert_eq!(line[..start].width(), offsets[i], "{line}");
+                                rest = &rest[pos + value.len()..];
+                            }
+                            let start = line.len() - rest.trim_start().len();
+                            assert_eq!(line[..start].width(), network, "{line}");
+                            assert!(!rest.trim().is_empty());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -565,7 +666,7 @@ mod tests {
         ]);
         let lang = Lang::English;
         let mut out = std::io::BufWriter::new(Vec::new());
-        let live = Live::new(&report.trace, lang, false);
+        let live = Live::new(&report.trace, lang, false, report.rounds.len());
         live.start(&mut out).unwrap();
         assert!(out.get_ref().starts_with(b"cntrace"));
         let first = [report.rounds[0][0].clone(), report.rounds[1][0].clone()];

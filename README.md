@@ -86,8 +86,10 @@ cntrace --lang zh-TW --help
 
 Quick traces print one line per hop. By default, cntrace sends three ICMP
 probes at each TTL and prints the results in send order before moving on.
-A timeout shows as `*` and a local send failure as `!`. If another address
-replies at the same TTL, its details appear on the same line. The trace
+Each probe has a fixed-width RTT column. A timeout shows as `*` and a local
+send failure as `!` in that column. The IP column shows the first responder.
+If a different address replies, its details appear at the end of the row
+with the probe number, such as `#2` for the second probe. The trace
 stops after finishing the first hop with a destination reply or reaching
 the hop limit. The route and quality summary appears once at the end.
 
